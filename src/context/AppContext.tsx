@@ -29,6 +29,7 @@ import {
 import { DEFAULT_ADMIN_AVATAR, DEFAULT_GUEST_AVATAR } from '../utils/avatars';
 import { censorProfanity } from '../utils/moderation';
 import { audio } from '../utils/audioSystem';
+import { uploadViaChunks } from '../utils/mediaUpload';
 
 interface ReportingTarget {
   type: 'content' | 'comment' | 'chat';
@@ -162,13 +163,88 @@ const safeStorageGet = (key: string): string | null => {
   }
 };
 
+const stripHeavyDataUrls = (value: any): any => {
+  if (typeof value === 'string') {
+    if (value.startsWith('data:') && value.length > 60000) {
+      return '';
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(stripHeavyDataUrls);
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const key of Object.keys(value)) {
+      out[key] = stripHeavyDataUrls(value[key]);
+    }
+    return out;
+  }
+  return value;
+};
+
 const safeStorageSet = (key: string, value: any) => {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    const sanitized = stripHeavyDataUrls(value);
+    const serialized = JSON.stringify(sanitized);
+    if (serialized.length > 2.5 * 1024 * 1024) {
+      return;
+    }
+    localStorage.setItem(key, serialized);
   } catch (err) {
     // Prevent QuotaExceededError from ever crashing React into a white screen
     console.warn(`LocalStorage quota reached for ${key}:`, err);
   }
+};
+
+const ensureServerMediaUrl = async (url: string | undefined, fileHint: string): Promise<string> => {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed.startsWith('data:') || trimmed.length <= 45000) {
+    return trimmed;
+  }
+  try {
+    const mimeMatch = trimmed.match(/^data:([^;]+);/);
+    const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const resp = await fetch(trimmed);
+    const blob = await resp.blob();
+    const ext = mimeType.includes('png')
+      ? 'png'
+      : mimeType.includes('webp')
+      ? 'webp'
+      : mimeType.includes('mpeg') || mimeType.includes('mp3')
+      ? 'mp3'
+      : mimeType.includes('wav')
+      ? 'wav'
+      : 'jpg';
+    const uploadedUrl = await uploadViaChunks(blob, `${fileHint}.${ext}`, mimeType);
+    return uploadedUrl || trimmed;
+  } catch {
+    return trimmed;
+  }
+};
+
+const fetchWithRetry = async (
+  url: string,
+  options: RequestInit,
+  retries = 2
+): Promise<Response> => {
+  let lastErr: any;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, options);
+      if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)) {
+        return res;
+      }
+      lastErr = new Error(`HTTP ${res.status}`);
+    } catch (err) {
+      lastErr = err;
+    }
+    if (attempt < retries) {
+      await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+    }
+  }
+  throw lastErr;
 };
 
 const normalizeClientItem = (item: any): ContentItem => ({
@@ -921,8 +997,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: err };
     }
 
+    // Ensure any inline large base64 images are uploaded as /uploads/... files first
+    const safeLogo = await ensureServerMediaUrl(itemData.logoUrl, 'logo');
+    const safeBanner = await ensureServerMediaUrl(itemData.bannerUrl, 'banner');
+    const safeScreenshots = await Promise.all(
+      (itemData.screenshots || []).map((s, idx) => ensureServerMediaUrl(s, `shot_${idx + 1}`))
+    );
+
     const newItem: ContentItem = normalizeClientItem({
       ...itemData,
+      logoUrl: safeLogo || itemData.logoUrl,
+      bannerUrl: safeBanner || itemData.bannerUrl,
+      screenshots: safeScreenshots.filter(Boolean),
       id: `${itemData.type}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       createdAt: new Date().toISOString(),
       comments: [],
@@ -932,9 +1018,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     let savedItem = newItem;
 
-    // Save to server database first so all users receive it reliably
+    // Save to server database with automatic retries on transient errors
     try {
-      const res = await fetch('/api/items', {
+      const res = await fetchWithRetry('/api/items', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newItem),
@@ -947,8 +1033,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const serverItem = await res.json();
       savedItem = normalizeClientItem(serverItem);
-    } catch (e) {
-      console.warn('Saved locally, server offline:', e);
+    } catch (e: any) {
+      console.error('Error al subir al servidor:', e);
+      const errMsg = 'No se pudo conectar con el servidor para guardar el contenido. Inténtalo de nuevo.';
+      showToast(errMsg);
+      return { success: false, error: errMsg };
     }
 
     setItems(prev => {
@@ -1011,30 +1100,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: err };
     }
 
+    const cleanUpdated: Partial<ContentItem> = { ...updated };
+    if (cleanUpdated.logoUrl) {
+      cleanUpdated.logoUrl = await ensureServerMediaUrl(cleanUpdated.logoUrl, 'logo');
+    }
+    if (cleanUpdated.bannerUrl) {
+      cleanUpdated.bannerUrl = await ensureServerMediaUrl(cleanUpdated.bannerUrl, 'banner');
+    }
+    if (Array.isArray(cleanUpdated.screenshots)) {
+      cleanUpdated.screenshots = await Promise.all(
+        cleanUpdated.screenshots.map((s, idx) => ensureServerMediaUrl(s, `shot_${idx + 1}`))
+      );
+    }
+
     try {
-      const res = await fetch(`/api/items/${id}`, {
+      const res = await fetchWithRetry(`/api/items/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updated),
+        body: JSON.stringify(cleanUpdated),
       });
-      if (res.ok) {
-        const serverItem = normalizeClientItem(await res.json());
-        setItems(prev => prev.map(item => (item.id === id ? serverItem : item)));
-        if (selectedItem && selectedItem.id === id) {
-          setSelectedItem(serverItem);
-        }
-      } else {
-        setItems(prev => prev.map(item => (item.id === id ? { ...item, ...updated } : item)));
-        if (selectedItem && selectedItem.id === id) {
-          setSelectedItem(prev => (prev ? { ...prev, ...updated } : null));
-        }
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        const errMsg = errData.error || `Error del servidor (${res.status}) al actualizar el contenido.`;
+        showToast(errMsg);
+        return { success: false, error: errMsg };
+      }
+      const serverItem = normalizeClientItem(await res.json());
+      setItems(prev => prev.map(item => (item.id === id ? serverItem : item)));
+      if (selectedItem && selectedItem.id === id) {
+        setSelectedItem(serverItem);
       }
     } catch (e) {
-      console.warn('Server update offline fallback:', e);
-      setItems(prev => prev.map(item => (item.id === id ? { ...item, ...updated } : item)));
-      if (selectedItem && selectedItem.id === id) {
-        setSelectedItem(prev => (prev ? { ...prev, ...updated } : null));
-      }
+      console.error('Error al actualizar en servidor:', e);
+      const errMsg = 'No se pudo conectar con el servidor para guardar los cambios.';
+      showToast(errMsg);
+      return { success: false, error: errMsg };
     }
 
     showToast('Contenido guardado y actualizado para todos.');
@@ -1432,8 +1532,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast(err);
       return { success: false, error: err };
     }
+    const safeCoverUrl = await ensureServerMediaUrl(albumData.coverUrl, 'album_cover');
     const newAlbum: MusicAlbum = {
       ...albumData,
+      coverUrl: safeCoverUrl || albumData.coverUrl,
       id: 'album_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
       songsCount: 0,
       totalDuration: 0,
@@ -1443,20 +1545,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     let savedAlbum = newAlbum;
     try {
-      const res = await fetch('/api/albums', {
+      const res = await fetchWithRetry('/api/albums', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newAlbum),
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        const errMsg = errData.error || 'No se pudo guardar el álbum en el servidor.';
+        const errMsg = errData.error || `No se pudo guardar el álbum en el servidor (${res.status}).`;
         showToast(errMsg);
         return { success: false, error: errMsg };
       }
       savedAlbum = await res.json();
     } catch (e) {
-      console.warn('Saved album locally, server offline:', e);
+      console.error('Error al crear álbum en servidor:', e);
+      const errMsg = 'No se pudo conectar con el servidor para guardar el álbum.';
+      showToast(errMsg);
+      return { success: false, error: errMsg };
     }
 
     setAlbums(prev => (prev.some(a => a.id === savedAlbum.id) ? prev : [savedAlbum, ...prev]));
@@ -1476,7 +1581,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     showToast('Álbum actualizado correctamente.');
     try {
-      await fetch(`/api/albums/${id}`, {
+      await fetchWithRetry(`/api/albums/${id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updated),
@@ -1514,8 +1619,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const secs = Math.floor(duration % 60);
     const durationFormatted = `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 
+    const safeCover = await ensureServerMediaUrl(songData.coverUrl, 'song_cover');
+    const safeAudio = await ensureServerMediaUrl(songData.audioUrl, 'song_audio');
+
     const newSong: MusicSong = {
       ...songData,
+      coverUrl: safeCover || songData.coverUrl,
+      audioUrl: safeAudio || songData.audioUrl,
       id: 'song_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
       albumTitle: targetAlbum ? targetAlbum.title : 'Sencillo / Colección',
       duration,
@@ -1527,43 +1637,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     let savedSong = newSong;
     try {
-      const res = await fetch('/api/songs', {
+      const res = await fetchWithRetry('/api/songs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newSong),
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        const errMsg = errData.error || 'No se pudo subir la canción al servidor.';
+        const errMsg = errData.error || `No se pudo subir la canción al servidor (${res.status}).`;
         showToast(errMsg);
         return { success: false, error: errMsg };
       }
       savedSong = await res.json();
     } catch (e) {
-      console.warn('Saved song locally, server offline:', e);
+      console.error('Error al guardar canción en servidor:', e);
+      const errMsg = 'No se pudo conectar con el servidor para subir la canción.';
+      showToast(errMsg);
+      return { success: false, error: errMsg };
     }
 
-    setSongs(prev => {
-      if (prev.some(s => s.id === savedSong.id)) return prev;
+    const alreadyExists = songs.some(s => s.id === savedSong.id);
+    if (!alreadyExists) {
+      setSongs(prev => (prev.some(s => s.id === savedSong.id) ? prev : [savedSong, ...prev]));
       if (savedSong.albumId) {
-        setAlbums(albPrev => albPrev.map(a => {
-          if (a.id !== savedSong.albumId) return a;
-          return {
-            ...a,
-            songsCount: (a.songsCount || 0) + 1,
-            totalDuration: (a.totalDuration || 0) + duration,
-          };
-        }));
+        setAlbums(albPrev =>
+          albPrev.map(a => {
+            if (a.id !== savedSong.albumId) return a;
+            return {
+              ...a,
+              songsCount: (a.songsCount || 0) + 1,
+              totalDuration: (a.totalDuration || 0) + duration,
+            };
+          })
+        );
         if (activeAlbumDetail && activeAlbumDetail.id === savedSong.albumId) {
-          setActiveAlbumDetail(albPrev => albPrev ? {
-            ...albPrev,
-            songsCount: (albPrev.songsCount || 0) + 1,
-            totalDuration: (albPrev.totalDuration || 0) + duration,
-          } : null);
+          setActiveAlbumDetail(albPrev =>
+            albPrev
+              ? {
+                  ...albPrev,
+                  songsCount: (albPrev.songsCount || 0) + 1,
+                  totalDuration: (albPrev.totalDuration || 0) + duration,
+                }
+              : null
+          );
         }
       }
-      return [savedSong, ...prev];
-    });
+    }
 
     setIsCreateSongModalOpen(false);
     showToast(`Canción "${savedSong.title}" añadida y visible para todos.`);

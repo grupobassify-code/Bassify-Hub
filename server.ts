@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -110,7 +111,12 @@ const readDatabase = (): DatabaseSchema => {
 
 const writeDatabase = (data: DatabaseSchema) => {
   try {
-    fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), 'utf-8');
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const tmpFile = `${DB_FILE}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, DB_FILE);
   } catch (err) {
     console.error('Error writing to database file:', err);
     throw err;
@@ -147,6 +153,74 @@ const normalizeContentItem = (raw: any) => ({
   reviewCount: typeof raw.reviewCount === 'number' ? raw.reviewCount : (Array.isArray(raw.comments) ? raw.comments.length : 0),
 });
 
+const ALLOWED_MEDIA_EXTS = new Set([
+  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp', '.svg', '.heic', '.heif',
+  '.mp3', '.wav', '.ogg', '.m4a', '.mp4', '.aac', '.flac', '.opus', '.webm',
+]);
+
+const resolveUploadFilename = (rawFileName: string, contentType: string): { finalName: string; ext: string } | null => {
+  let decodedName = rawFileName || 'upload';
+  try {
+    decodedName = decodeURIComponent(decodedName);
+  } catch {
+    // keep raw
+  }
+
+  const ct = (contentType || '').toLowerCase();
+  let ext = path.extname(decodedName).toLowerCase().replace(/[^a-z0-9.]/g, '');
+
+  if (!ext || !ALLOWED_MEDIA_EXTS.has(ext)) {
+    if (ct.includes('png')) ext = '.png';
+    else if (ct.includes('webp')) ext = '.webp';
+    else if (ct.includes('gif')) ext = '.gif';
+    else if (ct.includes('avif')) ext = '.avif';
+    else if (ct.includes('svg')) ext = '.svg';
+    else if (ct.includes('bmp')) ext = '.bmp';
+    else if (ct.includes('heic')) ext = '.heic';
+    else if (ct.includes('jpeg') || ct.includes('jpg')) ext = '.jpg';
+    else if (ct.includes('mpeg') || ct.includes('mp3')) ext = '.mp3';
+    else if (ct.includes('wav')) ext = '.wav';
+    else if (ct.includes('ogg')) ext = '.ogg';
+    else if (ct.includes('flac')) ext = '.flac';
+    else if (ct.includes('opus')) ext = '.opus';
+    else if (ct.includes('aac')) ext = '.aac';
+    else if (ct.includes('m4a') || ct.includes('mp4')) ext = '.m4a';
+    else if (ct.includes('webm')) ext = '.webm';
+    else if (ct.startsWith('image/')) ext = '.jpg';
+    else if (ct.startsWith('audio/')) ext = '.mp3';
+  }
+
+  if (!ext || !ALLOWED_MEDIA_EXTS.has(ext)) {
+    return null;
+  }
+
+  const baseName = path
+    .basename(decodedName, path.extname(decodedName))
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 40) || 'media';
+  const finalName = `${baseName}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}${ext}`;
+  return { finalName, ext };
+};
+
+// In-memory store for chunked uploads (prevents proxy payload limits)
+const pendingChunkUploads = new Map<string, {
+  chunks: Map<number, Buffer>;
+  totalChunks: number;
+  fileName: string;
+  mimeType: string;
+  createdAt: number;
+}>();
+
+// Periodic cleanup of stale partial uploads (>15 minutes)
+setInterval(() => {
+  const cutoff = Date.now() - 15 * 60 * 1000;
+  for (const [id, entry] of pendingChunkUploads.entries()) {
+    if (entry.createdAt < cutoff) {
+      pendingChunkUploads.delete(id);
+    }
+  }
+}, 5 * 60 * 1000).unref();
+
 async function startServer() {
   const app = express();
 
@@ -159,47 +233,25 @@ async function startServer() {
     express.raw({ limit: '50mb', type: '*/*' }),
     (req: Request, res: Response) => {
       try {
+        if (!fs.existsSync(UPLOAD_DIR)) {
+          fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+        }
+
         const buffer = req.body;
         if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
           return res.status(400).json({ error: 'Archivo vacío o inválido.' });
         }
 
-        const contentType = (req.headers['content-type'] || '').toLowerCase();
+        const contentType = String(req.headers['content-type'] || '');
         const rawHeaderName = String(req.headers['x-file-name'] || 'upload');
-        let decodedName = rawHeaderName;
-        try {
-          decodedName = decodeURIComponent(rawHeaderName);
-        } catch {
-          // keep raw
-        }
-
-        const extFromName = path.extname(decodedName).toLowerCase().replace(/[^a-z0-9.]/g, '');
-        let ext = extFromName;
-        if (!ext) {
-          if (contentType.includes('png')) ext = '.png';
-          else if (contentType.includes('webp')) ext = '.webp';
-          else if (contentType.includes('gif')) ext = '.gif';
-          else if (contentType.includes('jpeg') || contentType.includes('jpg')) ext = '.jpg';
-          else if (contentType.includes('mpeg') || contentType.includes('mp3')) ext = '.mp3';
-          else if (contentType.includes('wav')) ext = '.wav';
-          else if (contentType.includes('ogg')) ext = '.ogg';
-          else ext = '.bin';
-        }
-
-        const allowedExts = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp3', '.wav', '.ogg', '.m4a', '.aac'];
-        if (!allowedExts.includes(ext)) {
+        const resolved = resolveUploadFilename(rawHeaderName, contentType);
+        if (!resolved) {
           return res.status(400).json({ error: 'Tipo de archivo no soportado.' });
         }
 
-        const baseName = path
-          .basename(decodedName, path.extname(decodedName))
-          .replace(/[^a-zA-Z0-9_-]/g, '_')
-          .slice(0, 40) || 'media';
-        const finalName = `${baseName}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}${ext}`;
-        const filePath = path.join(UPLOAD_DIR, finalName);
-
+        const filePath = path.join(UPLOAD_DIR, resolved.finalName);
         fs.writeFileSync(filePath, buffer);
-        return res.status(201).json({ success: true, url: `/uploads/${finalName}` });
+        return res.status(201).json({ success: true, url: `/uploads/${resolved.finalName}` });
       } catch (err) {
         console.error('Upload error:', err);
         return res.status(500).json({ error: 'Error al guardar el archivo en el servidor.' });
@@ -208,6 +260,94 @@ async function startServer() {
   );
 
   app.use(express.json({ limit: '50mb' }));
+
+  // Chunked JSON upload endpoint (bypasses strict proxy payload size limits)
+  app.post('/api/upload/chunk', (req: Request, res: Response) => {
+    try {
+      if (!fs.existsSync(UPLOAD_DIR)) {
+        fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+      }
+
+      const { uploadId, chunkIndex, totalChunks, dataBase64, fileName, filename, mimeType } = req.body || {};
+      const resolvedInputName = String(fileName || filename || 'upload');
+      if (
+        typeof uploadId !== 'string' ||
+        !uploadId.trim() ||
+        typeof chunkIndex !== 'number' ||
+        typeof totalChunks !== 'number' ||
+        totalChunks < 1 ||
+        chunkIndex < 0 ||
+        chunkIndex >= totalChunks ||
+        typeof dataBase64 !== 'string' ||
+        !dataBase64
+      ) {
+        return res.status(400).json({ error: 'Datos de fragmento inválidos.' });
+      }
+
+      const cleanBase64 = dataBase64.includes(',') ? dataBase64.split(',').pop() || '' : dataBase64;
+      const chunkBuffer = Buffer.from(cleanBase64, 'base64');
+
+      // Single-chunk fast path
+      if (totalChunks === 1) {
+        const resolved = resolveUploadFilename(resolvedInputName, String(mimeType || ''));
+        if (!resolved) {
+          return res.status(400).json({ error: 'Tipo de archivo no soportado.' });
+        }
+        const filePath = path.join(UPLOAD_DIR, resolved.finalName);
+        fs.writeFileSync(filePath, chunkBuffer);
+        return res.status(201).json({ success: true, completed: true, url: `/uploads/${resolved.finalName}` });
+      }
+
+      let session = pendingChunkUploads.get(uploadId);
+      if (!session) {
+        session = {
+          chunks: new Map<number, Buffer>(),
+          totalChunks,
+          fileName: resolvedInputName,
+          mimeType: String(mimeType || ''),
+          createdAt: Date.now(),
+        };
+        pendingChunkUploads.set(uploadId, session);
+      }
+
+      session.chunks.set(chunkIndex, chunkBuffer);
+
+      if (session.chunks.size < session.totalChunks) {
+        return res.status(200).json({
+          success: true,
+          completed: false,
+          received: session.chunks.size,
+          totalChunks: session.totalChunks,
+        });
+      }
+
+      // Reassemble in order
+      const orderedBuffers: Buffer[] = [];
+      for (let i = 0; i < session.totalChunks; i++) {
+        const part = session.chunks.get(i);
+        if (!part) {
+          return res.status(400).json({ error: `Falta el fragmento ${i + 1} del archivo.` });
+        }
+        orderedBuffers.push(part);
+      }
+
+      pendingChunkUploads.delete(uploadId);
+
+      const resolved = resolveUploadFilename(session.fileName, session.mimeType);
+      if (!resolved) {
+        return res.status(400).json({ error: 'Tipo de archivo no soportado.' });
+      }
+
+      const fullBuffer = Buffer.concat(orderedBuffers);
+      const filePath = path.join(UPLOAD_DIR, resolved.finalName);
+      fs.writeFileSync(filePath, fullBuffer);
+
+      return res.status(201).json({ success: true, completed: true, url: `/uploads/${resolved.finalName}` });
+    } catch (err) {
+      console.error('Chunked upload error:', err);
+      return res.status(500).json({ error: 'Error al guardar fragmento en el servidor.' });
+    }
+  });
 
   // Server-Sent Events endpoint for live multi-user sync
   app.get('/api/events', (req: Request, res: Response) => {
@@ -1078,6 +1218,25 @@ Return ONLY strict valid JSON matching this structure:
     }
   });
 
+  // Ensure unmatched API or upload routes return JSON 404 (not SPA HTML)
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Ruta de API no encontrada.' });
+  });
+  app.use('/uploads', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Archivo no encontrado.' });
+  });
+
+  // Ensure API errors always return clean JSON
+  app.use('/api', (err: any, _req: Request, res: Response, _next: NextFunction) => {
+    console.error('API Error:', err);
+    const status = err?.status || err?.statusCode || 500;
+    const message =
+      status === 413
+        ? 'El archivo o contenido es demasiado grande para una sola petición.'
+        : err?.message || 'Error interno del servidor.';
+    res.status(status).json({ error: message });
+  });
+
   const isProduction = process.env.NODE_ENV === 'production';
   if (!isProduction) {
     process.env.DISABLE_HMR = 'true';
@@ -1089,8 +1248,11 @@ Return ONLY strict valid JSON matching this structure:
   } else {
     const distPath = path.join(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.get('*', (req: Request, res: Response) => {
+      if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) {
+        return res.status(404).json({ error: 'Recurso no encontrado.' });
+      }
+      return res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 

@@ -34,6 +34,7 @@ export const CreateSongModal: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isUploadingCover, setIsUploadingCover] = useState(false);
   const [isUploadingAudio, setIsUploadingAudio] = useState(false);
+  const [audioUploadProgress, setAudioUploadProgress] = useState(0);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewAudioEl, setPreviewAudioEl] = useState<HTMLAudioElement | null>(null);
 
@@ -73,6 +74,7 @@ export const CreateSongModal: React.FC = () => {
 
   const handleAudioFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     setAudioFileName(file.name);
@@ -98,14 +100,17 @@ export const CreateSongModal: React.FC = () => {
     });
 
     setIsUploadingAudio(true);
+    setAudioUploadProgress(5);
     try {
-      const { url } = await uploadAudioFile(file);
+      const { url } = await uploadAudioFile(file, (pct) => {
+        setAudioUploadProgress(pct);
+      });
       setAudioUrl(url);
     } catch (err: any) {
       setError(err?.message || 'No se pudo subir el archivo de audio al servidor.');
     } finally {
       setIsUploadingAudio(false);
-      e.target.value = '';
+      setAudioUploadProgress(0);
     }
   };
 
@@ -283,7 +288,7 @@ export const CreateSongModal: React.FC = () => {
                 <Upload className="w-4 h-4" />
                 <span className="truncate">
                   {isUploadingAudio
-                    ? 'Subiendo audio al servidor...'
+                    ? `Subiendo audio al servidor (${audioUploadProgress}%)...`
                     : audioFileName
                     ? `Archivo: ${audioFileName}`
                     : 'Cargar archivo MP3 desde dispositivo'}
