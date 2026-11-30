@@ -25,11 +25,12 @@ import {
   LogOut,
   Eye,
   EyeOff,
+  Mail,
+  RefreshCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ContentItem } from '../types';
 import { DEFAULT_FIGURE_AVATARS, DEFAULT_ADMIN_AVATAR, DEFAULT_GUEST_AVATAR } from '../utils/avatars';
-import { ADMIN_EMAIL } from '../data/initialData';
 import { processAndUploadImage } from '../utils/mediaUpload';
 import { SafeImage } from './SafeImage';
 
@@ -38,11 +39,14 @@ export const UserProfileModal: React.FC = () => {
     isProfileOpen,
     setIsProfileOpen,
     currentUser,
+    firebaseUser,
     isAdmin,
     isGuest,
     logout,
     setIsAuthModalOpen,
-    changeAdminPassword,
+    changeUserPassword,
+    resendVerificationEmail,
+    sendPasswordReset,
     items,
     setSelectedItem,
     toggleBookmark,
@@ -57,11 +61,12 @@ export const UserProfileModal: React.FC = () => {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [recoveryPin, setRecoveryPin] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [passError, setPassError] = useState<string | null>(null);
   const [passSuccess, setPassSuccess] = useState<string | null>(null);
   const [isChangingPass, setIsChangingPass] = useState(false);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [isResendingVerif, setIsResendingVerif] = useState(false);
 
   // Form states for account settings
   const [name, setName] = useState(currentUser.name);
@@ -101,10 +106,17 @@ export const UserProfileModal: React.FC = () => {
   // User liked items
   const likedItems = items.filter(i => (i.likedBy || []).includes(currentUser.email));
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const hasPasswordProvider = !!firebaseUser?.providerData?.some(p => p.providerId === 'password');
+  const hasGoogleProvider = !!firebaseUser?.providerData?.some(p => p.providerId === 'google.com');
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateUserProfile({ name, avatar, bio });
-    showToast('¡Perfil y foto actualizados con éxito!');
+    setIsSavingProfile(true);
+    try {
+      await updateUserProfile({ name, avatar, bio });
+    } finally {
+      setIsSavingProfile(false);
+    }
   };
 
   const handleOpenItem = (item: ContentItem) => {
@@ -165,37 +177,48 @@ export const UserProfileModal: React.FC = () => {
       return;
     }
 
-    if (isAdmin) {
-      if (!currentPassword && !recoveryPin) {
-        setPassError('Ingresa tu contraseña actual o el PIN de recuperación.');
-        return;
-      }
+    if (!currentPassword) {
+      setPassError('Ingresa tu contraseña actual para confirmar el cambio.');
+      return;
+    }
 
-      setIsChangingPass(true);
-      const res = await changeAdminPassword(currentPassword, newPassword, recoveryPin);
-      setIsChangingPass(false);
+    setIsChangingPass(true);
+    const res = await changeUserPassword(currentPassword, newPassword);
+    setIsChangingPass(false);
 
-      if (res.success) {
-        setPassSuccess('¡Contraseña de administrador actualizada con éxito!');
-        setCurrentPassword('');
-        setNewPassword('');
-        setConfirmPassword('');
-        setRecoveryPin('');
-      } else {
-        setPassError(res.error || 'No se pudo actualizar la contraseña.');
-      }
-    } else {
-      setPassSuccess('Contraseña actualizada correctamente.');
+    if (res.success) {
+      setPassSuccess('¡Contraseña actualizada correctamente en Firebase!');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+    } else {
+      setPassError(res.error || 'No se pudo actualizar la contraseña.');
     }
   };
 
-  const handleLogout = () => {
-    logout();
+  const handleSendResetEmail = async () => {
+    if (!currentUser.email) return;
+    setPassError(null);
+    setPassSuccess(null);
+    setIsChangingPass(true);
+    const res = await sendPasswordReset(currentUser.email);
+    setIsChangingPass(false);
+    if (res.success) {
+      setPassSuccess(`Enviamos un correo de restablecimiento a ${currentUser.email}.`);
+    } else {
+      setPassError(res.error || 'No se pudo enviar el correo.');
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setIsResendingVerif(true);
+    await resendVerificationEmail();
+    setIsResendingVerif(false);
+  };
+
+  const handleLogout = async () => {
+    await logout();
     setIsProfileOpen(false);
-    showToast('Has cerrado sesión. Modo visitante activo.');
   };
 
   return (
@@ -736,10 +759,11 @@ export const UserProfileModal: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white transition-all shadow-md flex items-center gap-1.5 cursor-pointer"
+                  disabled={isSavingProfile}
+                  className="px-5 py-2.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white transition-all shadow-md flex items-center gap-1.5 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
-                  <span>Guardar Ajustes</span>
+                  <span>{isSavingProfile ? 'Guardando...' : 'Guardar Ajustes'}</span>
                 </button>
               </div>
             </form>
@@ -791,25 +815,53 @@ export const UserProfileModal: React.FC = () => {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <h3 className="text-sm font-bold text-white">
-                            {isAdmin ? 'Cuenta Oficial Protegida: grupobassify@gmail.com' : 'Cuenta de Miembro Registrado'}
+                            {isAdmin ? `Cuenta Oficial: ${currentUser.email}` : 'Cuenta Firebase Verificada'}
                           </h3>
                           <span className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
-                            isAdmin ? 'bg-blue-600 text-white' : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                            !firebaseUser?.emailVerified
+                              ? 'bg-amber-950 text-amber-300 border border-amber-700'
+                              : isAdmin
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
                           }`}>
-                            {isAdmin ? 'MÁXIMA SEGURIDAD' : 'ACTIVA'}
+                            {!firebaseUser?.emailVerified
+                              ? 'CORREO SIN VERIFICAR'
+                              : isAdmin
+                              ? 'ADMIN FIREBASE'
+                              : 'VERIFICADA'}
                           </span>
                         </div>
                         <p className="text-xs text-slate-300 mt-1 leading-relaxed">
                           {isAdmin
-                            ? 'El acceso a esta cuenta administrativa requiere verificación obligatoria por contraseña. Solo el administrador con las credenciales correctas o el PIN de respaldo puede iniciar sesión o modificar contenidos.'
-                            : 'Tu cuenta de usuario está activa en el dispositivo actual.'}
+                            ? 'Tu cuenta administrativa está protegida por Firebase Authentication y reglas de Firestore.'
+                            : hasGoogleProvider && !hasPasswordProvider
+                            ? 'Tu cuenta está vinculada de forma segura con Google.'
+                            : 'Tu cuenta está conectada a Firebase Auth con sincronización en tiempo real.'}
                         </p>
-                        {isAdmin && (
-                          <div className="mt-3 p-2.5 rounded-xl bg-black/40 border border-blue-900/40 text-[11px] text-blue-300 flex items-center gap-2">
-                            <KeyRound className="w-4 h-4 text-emerald-400 shrink-0" />
-                            <span>
-                              Protección de cuenta activa. Recuerda guardar tu PIN privado en un lugar seguro para cualquier recuperación.
-                            </span>
+
+                        {firebaseUser && !firebaseUser.emailVerified && (
+                          <div className="mt-3 p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 space-y-2">
+                            <p className="text-[11px] text-amber-200">
+                              Para publicar comentarios, dar me gusta y guardar favoritos en Firestore debes verificar tu correo electrónico.
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={handleResendVerification}
+                                disabled={isResendingVerif}
+                                className="px-3 py-1.5 rounded-lg bg-amber-600/30 hover:bg-amber-600/40 text-amber-100 text-[11px] font-bold border border-amber-500/40 cursor-pointer disabled:opacity-50"
+                              >
+                                {isResendingVerif ? 'Enviando...' : 'Reenviar correo de verificación'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => window.location.reload()}
+                                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                <span>Ya verifiqué</span>
+                              </button>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -821,7 +873,7 @@ export const UserProfileModal: React.FC = () => {
                     <div className="flex items-center gap-2 mb-4">
                       <KeyRound className="w-4 h-4 text-blue-400" />
                       <h4 className="text-xs font-bold uppercase tracking-wider text-white">
-                        {isAdmin ? 'Cambiar Contraseña de Administrador' : 'Actualizar Contraseña'}
+                        {isAdmin ? 'Cambiar Contraseña de Administrador' : 'Seguridad y Contraseña'}
                       </h4>
                     </div>
 
@@ -839,100 +891,88 @@ export const UserProfileModal: React.FC = () => {
                       </div>
                     )}
 
-                    <form onSubmit={handlePasswordChange} className="space-y-3.5">
-                      {isAdmin ? (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
-                            <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                              Contraseña Actual *
-                            </label>
-                            <input
-                              type={showPass ? 'text' : 'password'}
-                              value={currentPassword}
-                              onChange={e => setCurrentPassword(e.target.value)}
-                              placeholder="Tu contraseña actual"
-                              className="w-full bg-[#070e1c] border border-[#1b2e56] text-xs text-white rounded-xl p-2.5 focus:outline-none focus:border-blue-400"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                              O PIN Maestro de Recuperación (9824)
-                            </label>
-                            <input
-                              type="text"
-                              value={recoveryPin}
-                              onChange={e => setRecoveryPin(e.target.value)}
-                              placeholder="PIN 9824"
-                              className="w-full bg-[#070e1c] border border-[#1b2e56] text-xs text-white rounded-xl p-2.5 focus:outline-none focus:border-blue-400 font-mono"
-                            />
-                          </div>
-                        </div>
-                      ) : (
+                    {hasPasswordProvider ? (
+                      <form onSubmit={handlePasswordChange} className="space-y-3.5">
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-300 mb-1">
                             Contraseña Actual *
                           </label>
                           <input
                             type={showPass ? 'text' : 'password'}
+                            required
                             value={currentPassword}
                             onChange={e => setCurrentPassword(e.target.value)}
                             placeholder="Tu contraseña actual"
                             className="w-full bg-[#070e1c] border border-[#1b2e56] text-xs text-white rounded-xl p-2.5 focus:outline-none focus:border-blue-400"
                           />
                         </div>
-                      )}
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                            Nueva Contraseña * (Mín. 6 caracteres)
-                          </label>
-                          <input
-                            type={showPass ? 'text' : 'password'}
-                            required
-                            value={newPassword}
-                            onChange={e => setNewPassword(e.target.value)}
-                            placeholder="Nueva contraseña segura"
-                            className="w-full bg-[#070e1c] border border-[#1b2e56] text-xs text-white rounded-xl p-2.5 focus:outline-none focus:border-blue-400"
-                          />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                              Nueva Contraseña * (Mín. 6 caracteres)
+                            </label>
+                            <input
+                              type={showPass ? 'text' : 'password'}
+                              required
+                              value={newPassword}
+                              onChange={e => setNewPassword(e.target.value)}
+                              placeholder="Nueva contraseña segura"
+                              className="w-full bg-[#070e1c] border border-[#1b2e56] text-xs text-white rounded-xl p-2.5 focus:outline-none focus:border-blue-400"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                              Confirmar Nueva Contraseña *
+                            </label>
+                            <input
+                              type={showPass ? 'text' : 'password'}
+                              required
+                              value={confirmPassword}
+                              onChange={e => setConfirmPassword(e.target.value)}
+                              placeholder="Repite la nueva contraseña"
+                              className="w-full bg-[#070e1c] border border-[#1b2e56] text-xs text-white rounded-xl p-2.5 focus:outline-none focus:border-blue-400"
+                            />
+                          </div>
                         </div>
 
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                            Confirmar Nueva Contraseña *
-                          </label>
-                          <input
-                            type={showPass ? 'text' : 'password'}
-                            required
-                            value={confirmPassword}
-                            onChange={e => setConfirmPassword(e.target.value)}
-                            placeholder="Repite la nueva contraseña"
-                            className="w-full bg-[#070e1c] border border-[#1b2e56] text-xs text-white rounded-xl p-2.5 focus:outline-none focus:border-blue-400"
-                          />
-                        </div>
-                      </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setShowPass(!showPass)}
+                            className="text-[11px] text-blue-400 hover:text-blue-300 flex items-center gap-1.5 cursor-pointer"
+                          >
+                            {showPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            <span>{showPass ? 'Ocultar caracteres' : 'Mostrar caracteres'}</span>
+                          </button>
 
-                      <div className="flex items-center justify-between pt-1">
+                          <button
+                            type="submit"
+                            disabled={isChangingPass}
+                            className="px-4 py-2 bg-[#00439c] hover:bg-blue-600 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>{isChangingPass ? 'Actualizando...' : 'Actualizar Contraseña'}</span>
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <div className="space-y-3">
+                        <p className="text-xs text-slate-300 leading-relaxed">
+                          Iniciaste sesión con <strong>Google</strong>. Tu autenticación es gestionada por Google, o puedes recibir un correo de Firebase para configurar una contraseña de respaldo.
+                        </p>
                         <button
                           type="button"
-                          onClick={() => setShowPass(!showPass)}
-                          className="text-[11px] text-blue-400 hover:text-blue-300 flex items-center gap-1.5 cursor-pointer"
-                        >
-                          {showPass ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                          <span>{showPass ? 'Ocultar caracteres' : 'Mostrar caracteres'}</span>
-                        </button>
-
-                        <button
-                          type="submit"
+                          onClick={handleSendResetEmail}
                           disabled={isChangingPass}
-                          className="px-4 py-2 bg-[#00439c] hover:bg-blue-600 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-1.5 cursor-pointer"
+                          className="px-4 py-2 bg-[#14264c] hover:bg-[#1c366d] border border-[#234282] text-blue-200 hover:text-white rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
-                          <Lock className="w-3.5 h-3.5" />
-                          <span>{isChangingPass ? 'Actualizando...' : 'Actualizar Contraseña'}</span>
+                          <Mail className="w-3.5 h-3.5" />
+                          <span>{isChangingPass ? 'Enviando...' : 'Enviar correo para configurar contraseña'}</span>
                         </button>
                       </div>
-                    </form>
+                    )}
                   </div>
 
                   {/* Logout Area */}

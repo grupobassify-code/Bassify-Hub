@@ -1,0 +1,734 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and private bookmarks.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "avatar": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["online", "idle", "dnd", "offline"]
+        },
+        "joinedDate": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "bookmarks": {
+          "type": "array",
+          "description": "List of bookmarked item IDs (max 200)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "name", "avatar", "bio", "role", "status", "joinedDate", "bookmarks", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server-managed admin role assignment marker.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "ContentItem": {
+      "title": "ContentItem",
+      "description": "Published game, app, news article, or event in Bassify Hub.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["app", "game", "news", "event"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["published", "in_development", "update"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "developer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "shortDescription": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "bannerUrl": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "screenshots": {
+          "type": "array",
+          "description": "Up to 15 screenshot URLs."
+        },
+        "downloadUrl": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "fileSize": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "rating": {
+          "type": "number"
+        },
+        "reviewCount": {
+          "type": "number"
+        },
+        "downloadsCount": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "releaseDate": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "eventDate": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "eventLocation": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updateNotes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "isOfficialBassify": {
+          "type": "boolean"
+        },
+        "isFeatured": {
+          "type": "boolean"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "hidden"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "status",
+        "title",
+        "developer",
+        "genre",
+        "shortDescription",
+        "description",
+        "logoUrl",
+        "bannerUrl",
+        "screenshots",
+        "downloadUrl",
+        "fileSize",
+        "version",
+        "rating",
+        "reviewCount",
+        "downloadsCount",
+        "releaseDate",
+        "eventDate",
+        "eventLocation",
+        "updateNotes",
+        "isOfficialBassify",
+        "isFeatured",
+        "authorUid",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ItemLike": {
+      "title": "ItemLike",
+      "description": "User like record on a ContentItem.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "uid", "itemId", "visibility", "createdAt"]
+    },
+    "ItemComment": {
+      "title": "ItemComment",
+      "description": "User review or comment on a ContentItem.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorAvatar": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "authorIsAdmin": {
+          "type": "boolean"
+        },
+        "rating": {
+          "type": "number"
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "timestamp": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "itemId", "authorUid", "authorName", "authorAvatar", "authorIsAdmin", "rating", "content", "timestamp", "visibility", "createdAt"]
+    },
+    "CommentLike": {
+      "title": "CommentLike",
+      "description": "User like record on an ItemComment.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "commentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "uid", "itemId", "commentId", "visibility", "createdAt"]
+    },
+    "MusicAlbum": {
+      "title": "MusicAlbum",
+      "description": "Spotify-style music album or playlist created by Admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "coverUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "releaseYear": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "songsCount": {
+          "type": "number"
+        },
+        "totalDuration": {
+          "type": "number"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isOfficial": {
+          "type": "boolean"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "hidden"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "title", "artist", "description", "coverUrl", "genre", "releaseYear", "songsCount", "totalDuration", "authorUid", "isOfficial", "visibility", "createdAt", "updatedAt"]
+    },
+    "MusicSong": {
+      "title": "MusicSong",
+      "description": "MP3 music track belonging to a MusicAlbum with independent artwork.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "albumId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "albumTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "coverUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "audioUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "duration": {
+          "type": "number"
+        },
+        "durationFormatted": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "hidden"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "title", "artist", "albumId", "albumTitle", "coverUrl", "audioUrl", "duration", "durationFormatted", "authorUid", "visibility", "createdAt", "updatedAt"]
+    },
+    "SongLike": {
+      "title": "SongLike",
+      "description": "User like record on a MusicSong.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "songId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "uid", "songId", "visibility", "createdAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Community Discord-style live chat message.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorAvatar": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "isAdmin": {
+          "type": "boolean"
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "timestamp": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "channelId", "authorUid", "authorName", "authorAvatar", "isAdmin", "content", "timestamp", "visibility", "createdAt"]
+    },
+    "ReportItem": {
+      "title": "ReportItem",
+      "description": "Moderation report submitted by a verified user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["content", "comment", "chat"]
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetTitle": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "reportedContent": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500
+        },
+        "reportedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reportedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["offensive_language", "harassment", "spam", "malware", "fake_info", "other"]
+        },
+        "reasonText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "reviewed", "dismissed", "action_taken"]
+        },
+        "actionTakenNotes": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "targetType", "targetId", "targetTitle", "reportedContent", "reportedByUid", "reportedByName", "reason", "reasonText", "details", "status", "actionTakenNotes", "createdAt", "updatedAt"]
+    },
+    "ModerationSettings": {
+      "title": "ModerationSettings",
+      "description": "Global moderation and profanity filter settings managed by Admin.",
+      "type": "object",
+      "properties": {
+        "autoCensorProfanity": {
+          "type": "boolean"
+        },
+        "blockOffensiveSubmission": {
+          "type": "boolean"
+        },
+        "customBadWords": {
+          "type": "array",
+          "description": "Up to 200 custom bad words."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["autoCensorProfanity", "blockOffensiveSubmission", "customBadWords", "visibility", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and saved bookmarks."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Server-side admin marker documents."
+    },
+    "/items/{itemId}": {
+      "schema": { "$ref": "#/entities/ContentItem" },
+      "description": "Public catalog of games, apps, news, and events."
+    },
+    "/itemLikes/{likeId}": {
+      "schema": { "$ref": "#/entities/ItemLike" },
+      "description": "Likes on catalog items."
+    },
+    "/itemComments/{commentId}": {
+      "schema": { "$ref": "#/entities/ItemComment" },
+      "description": "Reviews and comments on catalog items."
+    },
+    "/commentLikes/{likeId}": {
+      "schema": { "$ref": "#/entities/CommentLike" },
+      "description": "Likes on item comments."
+    },
+    "/albums/{albumId}": {
+      "schema": { "$ref": "#/entities/MusicAlbum" },
+      "description": "Music albums and playlists."
+    },
+    "/songs/{songId}": {
+      "schema": { "$ref": "#/entities/MusicSong" },
+      "description": "MP3 tracks belonging to music albums."
+    },
+    "/songLikes/{likeId}": {
+      "schema": { "$ref": "#/entities/SongLike" },
+      "description": "Likes on music tracks."
+    },
+    "/chatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Discord-style community chat messages."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ReportItem" },
+      "description": "Abuse and moderation reports."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ModerationSettings" },
+      "description": "Platform moderation settings."
+    }
+  }
+}

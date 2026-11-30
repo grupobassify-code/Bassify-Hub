@@ -1,4 +1,40 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useMemo } from 'react';
+import {
+  User,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  updateProfile,
+  updatePassword,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  signOut,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  onSnapshot,
+  query,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  googleProvider,
+  serverTimestamp,
+  OperationType,
+  handleFirestoreError,
+  toIsoTimestamp,
+} from '../firebase';
 import {
   ContentItem,
   SectionType,
@@ -8,18 +44,16 @@ import {
   ItemType,
   CommentItem,
   ReportItem,
-  ReportReason,
   ModerationSettings,
   MusicAlbum,
   MusicSong,
 } from '../types';
 import {
   ADMIN_EMAIL,
-  DEFAULT_ADMIN_USER,
-  DEFAULT_GUEST_USER,
-  DEFAULT_INITIAL_GUEST_USER,
+  ADMIN_EMAILS,
   DEFAULT_ADMIN_PASSWORD,
   DEFAULT_ADMIN_RECOVERY_PIN,
+  DEFAULT_INITIAL_GUEST_USER,
   INITIAL_CONTENT,
   CHANNELS,
   INITIAL_CHAT_MESSAGES,
@@ -39,8 +73,29 @@ interface ReportingTarget {
   authorEmail?: string;
 }
 
+interface RawLikeDoc {
+  id: string;
+  uid: string;
+  targetId: string;
+}
+
+interface RawCommentDoc {
+  id: string;
+  itemId: string;
+  authorUid: string;
+  authorName: string;
+  authorAvatar: string;
+  authorIsAdmin: boolean;
+  rating: number;
+  content: string;
+  timestamp: string;
+  createdAt: string;
+}
+
 interface AppContextType {
   currentUser: UserProfile;
+  firebaseUser: User | null;
+  authReady: boolean;
   isAdmin: boolean;
   isGuest: boolean;
   activeSection: SectionType;
@@ -80,38 +135,62 @@ interface AppContextType {
   // Profile & Bookmarks
   toggleBookmark: (itemId: string) => void;
   isBookmarked: (itemId: string) => boolean;
-  updateUserProfile: (settings: { name?: string; avatar?: string; bio?: string }) => void;
+  updateUserProfile: (settings: { name?: string; avatar?: string; bio?: string }) => Promise<void>;
   clearAllContent: () => void;
 
-  // Authentication & Security
+  // Firebase Authentication & Security
+  loginWithGoogle: () => Promise<{ success: boolean; error?: string }>;
   login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
-  register: (email: string, name: string, password: string, avatar?: string) => Promise<{ success: boolean; error?: string }>;
-  changeAdminPassword: (currentPassword: string, newPassword: string, recoveryPin?: string) => Promise<{ success: boolean; error?: string }>;
-  resetAdminPassword: (recoveryPin: string, newPassword: string, email?: string) => Promise<{ success: boolean; error?: string }>;
+  register: (
+    email: string,
+    name: string,
+    password: string,
+    avatar?: string
+  ) => Promise<{ success: boolean; error?: string }>;
+  sendPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
+  resendVerificationEmail: () => Promise<{ success: boolean; error?: string }>;
+  changeUserPassword: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<{ success: boolean; error?: string }>;
+  changeAdminPassword: (
+    currentPassword: string,
+    newPassword: string,
+    recoveryPin?: string
+  ) => Promise<{ success: boolean; error?: string }>;
+  resetAdminPassword: (
+    recoveryPin: string,
+    newPassword: string,
+    email?: string
+  ) => Promise<{ success: boolean; error?: string }>;
   loginAs: (email: string, name?: string) => void;
-  logout: () => void;
-  addItem: (item: Omit<ContentItem, 'id' | 'createdAt' | 'comments' | 'likes' | 'likedBy'>) => Promise<{ success: boolean; error?: string }>;
+  logout: () => Promise<void>;
+
+  // Content CRUD
+  addItem: (
+    item: Omit<ContentItem, 'id' | 'createdAt' | 'comments' | 'likes' | 'likedBy'>
+  ) => Promise<{ success: boolean; error?: string }>;
   updateItem: (id: string, updated: Partial<ContentItem>) => Promise<{ success: boolean; error?: string }>;
-  deleteItem: (id: string) => void;
-  toggleLikeItem: (id: string) => void;
-  toggleFeatured: (id: string) => void;
-  addComment: (itemId: string, content: string, rating?: number) => void;
-  deleteComment: (itemId: string, commentId: string) => void;
-  likeComment: (itemId: string, commentId: string) => void;
+  deleteItem: (id: string) => Promise<void>;
+  toggleLikeItem: (id: string) => Promise<void>;
+  toggleFeatured: (id: string) => Promise<void>;
+  addComment: (itemId: string, content: string, rating?: number) => Promise<void>;
+  deleteComment: (itemId: string, commentId: string) => Promise<void>;
+  likeComment: (itemId: string, commentId: string) => Promise<void>;
 
   // Discord Chat
   channels: DiscordChannel[];
   chatMessages: ChatMessage[];
-  sendMessage: (channelId: string, content: string) => void;
+  sendMessage: (channelId: string, content: string) => Promise<void>;
 
   // Reports & Moderation
   reportingTarget: ReportingTarget | null;
   setReportingTarget: (target: ReportingTarget | null) => void;
   reports: ReportItem[];
-  submitReport: (report: Omit<ReportItem, 'id' | 'createdAt' | 'status'>) => void;
-  resolveReport: (id: string, status: 'dismissed' | 'action_taken', notes?: string) => void;
+  submitReport: (report: Omit<ReportItem, 'id' | 'createdAt' | 'status'>) => Promise<void>;
+  resolveReport: (id: string, status: 'dismissed' | 'action_taken', notes?: string) => Promise<void>;
   moderationSettings: ModerationSettings;
-  updateModerationSettings: (newSettings: Partial<ModerationSettings>) => void;
+  updateModerationSettings: (newSettings: Partial<ModerationSettings>) => Promise<void>;
 
   // Database Backup / Restore
   exportDatabase: () => void;
@@ -128,13 +207,17 @@ interface AppContextType {
   setIsCreateSongModalOpen: (open: boolean) => void;
   selectedAlbumForNewSong: string | null;
   setSelectedAlbumForNewSong: (albumId: string | null) => void;
-  addAlbum: (albumData: Omit<MusicAlbum, 'id' | 'createdAt' | 'songsCount' | 'totalDuration'>) => Promise<{ success: boolean; error?: string }>;
+  addAlbum: (
+    albumData: Omit<MusicAlbum, 'id' | 'createdAt' | 'songsCount' | 'totalDuration'>
+  ) => Promise<{ success: boolean; error?: string }>;
   updateAlbum: (id: string, updated: Partial<MusicAlbum>) => Promise<void>;
   deleteAlbum: (id: string) => Promise<void>;
-  addSong: (songData: Omit<MusicSong, 'id' | 'createdAt' | 'likes' | 'likedBy'>) => Promise<{ success: boolean; error?: string }>;
+  addSong: (
+    songData: Omit<MusicSong, 'id' | 'createdAt' | 'likes' | 'likedBy'>
+  ) => Promise<{ success: boolean; error?: string }>;
   updateSong: (id: string, updated: Partial<MusicSong>) => Promise<void>;
   deleteSong: (id: string) => Promise<void>;
-  toggleLikeSong: (id: string) => void;
+  toggleLikeSong: (id: string) => Promise<void>;
   setSongAsBackground: (song: MusicSong) => void;
 
   // Toast notifications
@@ -144,56 +227,54 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-// Storage keys for local caching
-const STORAGE_KEY_CONTENT = 'bassify_hub_content_v6_db';
-const STORAGE_KEY_USER = 'bassify_hub_user_v6';
-const STORAGE_KEY_CHAT = 'bassify_hub_chat_v6';
-const STORAGE_KEY_REPORTS = 'bassify_hub_reports_v6';
-const STORAGE_KEY_MODERATION = 'bassify_hub_moderation_v6';
-const STORAGE_KEY_AUTH_LOCAL = 'bassify_hub_auth_v6';
+const STORAGE_KEY_PENDING_REG = 'bassify_pending_reg_v1_';
 const STORAGE_KEY_ADMIN_VERIFIED = 'bassify_admin_verified_v6';
-const STORAGE_KEY_ALBUMS = 'bassify_hub_albums_v6';
-const STORAGE_KEY_SONGS = 'bassify_hub_songs_v6';
 
-const safeStorageGet = (key: string): string | null => {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
+// Sanitize & clamp string helpers aligned strictly with firebase-blueprint.json & firestore.rules
+const clampStr = (val: unknown, maxLen: number, fallback = ''): string => {
+  if (typeof val !== 'string') return fallback;
+  return val.trim().slice(0, maxLen);
 };
 
-const stripHeavyDataUrls = (value: any): any => {
-  if (typeof value === 'string') {
-    if (value.startsWith('data:') && value.length > 60000) {
-      return '';
-    }
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map(stripHeavyDataUrls);
-  }
-  if (value && typeof value === 'object') {
-    const out: Record<string, any> = {};
-    for (const key of Object.keys(value)) {
-      out[key] = stripHeavyDataUrls(value[key]);
-    }
-    return out;
-  }
-  return value;
+const safeId = (raw: string, prefix = 'id'): string => {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  return cleaned || `${prefix}_${Date.now()}`;
 };
 
-const safeStorageSet = (key: string, value: any) => {
-  try {
-    const sanitized = stripHeavyDataUrls(value);
-    const serialized = JSON.stringify(sanitized);
-    if (serialized.length > 2.5 * 1024 * 1024) {
-      return;
-    }
-    localStorage.setItem(key, serialized);
-  } catch (err) {
-    // Prevent QuotaExceededError from ever crashing React into a white screen
-    console.warn(`LocalStorage quota reached for ${key}:`, err);
+const isAdminEmail = (email?: string | null): boolean => {
+  if (!email) return false;
+  const clean = email.trim().toLowerCase();
+  return ADMIN_EMAILS.some(a => a.toLowerCase() === clean) || clean === ADMIN_EMAIL.toLowerCase();
+};
+
+const mapAuthErrorToSpanish = (err: any): string => {
+  const code = err?.code || '';
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+      return 'Correo o contraseña incorrectos.';
+    case 'auth/user-not-found':
+      return 'No existe ninguna cuenta con este correo electrónico.';
+    case 'auth/email-already-in-use':
+      return 'Este correo ya está registrado. Intenta iniciar sesión.';
+    case 'auth/weak-password':
+      return 'La contraseña es muy débil (mínimo 6 caracteres).';
+    case 'auth/invalid-email':
+      return 'El formato del correo electrónico no es válido.';
+    case 'auth/too-many-requests':
+      return 'Demasiados intentos seguidos. Espera unos minutos e inténtalo de nuevo.';
+    case 'auth/popup-closed-by-user':
+      return 'Se cerró la ventana de inicio de sesión con Google.';
+    case 'auth/popup-blocked':
+      return 'El navegador bloqueó la ventana emergente de Google. Permite ventanas emergentes e intenta de nuevo.';
+    case 'auth/unauthorized-domain':
+      return 'Dominio no autorizado en Firebase Auth. Agrega este dominio en Firebase Console > Authentication > Settings > Authorized domains.';
+    case 'auth/operation-not-allowed':
+      return 'El inicio de sesión con correo y contraseña aún no está habilitado en Firebase Console (Authentication > Sign-in method). Puedes usar "Continuar con Google" o activarlo en tu consola de Firebase.';
+    case 'auth/requires-recent-login':
+      return 'Por seguridad, vuelve a iniciar sesión para cambiar tu contraseña.';
+    default:
+      return err?.message || 'Error de autenticación con Firebase.';
   }
 };
 
@@ -218,86 +299,24 @@ const ensureServerMediaUrl = async (url: string | undefined, fileHint: string): 
       ? 'wav'
       : 'jpg';
     const uploadedUrl = await uploadViaChunks(blob, `${fileHint}.${ext}`, mimeType);
-    return uploadedUrl || trimmed;
+    return uploadedUrl || '';
   } catch {
-    return trimmed;
+    return '';
   }
 };
-
-const fetchWithRetry = async (
-  url: string,
-  options: RequestInit,
-  retries = 2
-): Promise<Response> => {
-  let lastErr: any;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    try {
-      const res = await fetch(url, options);
-      if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)) {
-        return res;
-      }
-      lastErr = new Error(`HTTP ${res.status}`);
-    } catch (err) {
-      lastErr = err;
-    }
-    if (attempt < retries) {
-      await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
-    }
-  }
-  throw lastErr;
-};
-
-const normalizeClientItem = (item: any): ContentItem => ({
-  ...item,
-  comments: Array.isArray(item?.comments) ? item.comments : [],
-  likedBy: Array.isArray(item?.likedBy) ? item.likedBy : [],
-  screenshots: Array.isArray(item?.screenshots) ? item.screenshots : [],
-  likes: typeof item?.likes === 'number' ? item.likes : 0,
-  rating: typeof item?.rating === 'number' ? item.rating : 5.0,
-  reviewCount: typeof item?.reviewCount === 'number' ? item.reviewCount : (Array.isArray(item?.comments) ? item.comments.length : 0),
-});
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // Current user state (defaults to safe Guest mode, never admin by default)
-  const [currentUser, setCurrentUser] = useState<UserProfile>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_USER);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        // CRITICAL SECURITY: If the saved profile is an admin account,
-        // it MUST have been validated via password in this browser session.
-        const isTargetAdmin =
-          parsed.email?.toLowerCase() === 'grupobassi@gmail.com' ||
-          parsed.email?.toLowerCase() === 'grupobassify@gmail.com' ||
-          parsed.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [hasAdminDoc, setHasAdminDoc] = useState<boolean>(false);
+  const [currentUser, setCurrentUser] = useState<UserProfile>(DEFAULT_INITIAL_GUEST_USER);
 
-        if (isTargetAdmin) {
-          const isVerified = sessionStorage.getItem(STORAGE_KEY_ADMIN_VERIFIED) === 'true';
-          if (!isVerified) {
-            // Not verified with password in active session -> fall back to Guest!
-            return DEFAULT_INITIAL_GUEST_USER;
-          }
-        }
-        if (!parsed.avatar || parsed.avatar.includes('unsplash') || parsed.avatar.includes('photo-')) {
-          parsed.avatar = isTargetAdmin
-            ? DEFAULT_ADMIN_AVATAR
-            : DEFAULT_GUEST_AVATAR;
-        }
-        return parsed;
-      }
-    } catch {
-      // fallback
-    }
-    // All visitors start as Guest
-    return DEFAULT_INITIAL_GUEST_USER;
-  });
-
+  const isVerifiedEmailUser = !!firebaseUser && !!firebaseUser.emailVerified;
   const isAdmin =
-    (currentUser.email.toLowerCase() === 'grupobassi@gmail.com' ||
-     currentUser.email.toLowerCase() === 'grupobassify@gmail.com' ||
-     currentUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase()) &&
-    !currentUser.isGuest;
-  const isGuest = !!currentUser.isGuest || currentUser.email === 'invitado@bassify.local';
+    !currentUser.isGuest &&
+    isVerifiedEmailUser &&
+    (isAdminEmail(firebaseUser?.email) || hasAdminDoc);
+  const isGuest = !!currentUser.isGuest || !firebaseUser;
 
   const [activeSection, setActiveSection] = useState<SectionType>('games');
   const [activeChannel, setActiveChannel] = useState<string>('anuncios');
@@ -305,55 +324,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [selectedGenre, setSelectedGenre] = useState<string>('all');
   const [sortBy, setSortBy] = useState<'recent' | 'rating' | 'popular'>('recent');
 
-  // Items state: starts clean or hydrates from server DB
-  const [items, setItems] = useState<ContentItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_CONTENT);
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // fallback
-    }
-    return INITIAL_CONTENT;
+  // Raw Firestore states
+  const [rawItems, setRawItems] = useState<ContentItem[]>(INITIAL_CONTENT);
+  const [rawItemLikes, setRawItemLikes] = useState<RawLikeDoc[]>([]);
+  const [rawItemComments, setRawItemComments] = useState<RawCommentDoc[]>([]);
+  const [rawCommentLikes, setRawCommentLikes] = useState<RawLikeDoc[]>([]);
+
+  const [rawAlbums, setRawAlbums] = useState<MusicAlbum[]>(INITIAL_ALBUMS);
+  const [albumsLoadedFromDb, setAlbumsLoadedFromDb] = useState<boolean>(false);
+  const [rawSongs, setRawSongs] = useState<MusicSong[]>(INITIAL_SONGS);
+  const [songsLoadedFromDb, setSongsLoadedFromDb] = useState<boolean>(false);
+  const [rawSongLikes, setRawSongLikes] = useState<RawLikeDoc[]>([]);
+
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(INITIAL_CHAT_MESSAGES);
+  const [reports, setReports] = useState<ReportItem[]>([]);
+  const [moderationSettings, setModerationSettings] = useState<ModerationSettings>({
+    autoCensorProfanity: true,
+    blockOffensiveSubmission: false,
+    customBadWords: [],
   });
 
-  // Chat messages
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_CHAT);
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // fallback
-    }
-    return INITIAL_CHAT_MESSAGES;
-  });
-
-  // Reports (denuncias)
-  const [reports, setReports] = useState<ReportItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_REPORTS);
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // fallback
-    }
-    return [];
-  });
-
-  // Moderation settings (auto #### censor, block mode, custom bad words)
-  const [moderationSettings, setModerationSettings] = useState<ModerationSettings>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_MODERATION);
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // fallback
-    }
-    return {
-      autoCensorProfanity: true,
-      blockOffensiveSubmission: false,
-      customBadWords: [],
-    };
-  });
-
-  const [selectedItem, setSelectedItem] = useState<ContentItem | null>(null);
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [editingItem, setEditingItem] = useState<ContentItem | null>(null);
   const [linkEditingItem, setLinkEditingItem] = useState<ContentItem | null>(null);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState<boolean>(false);
@@ -365,588 +356,946 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [reportingTarget, setReportingTarget] = useState<ReportingTarget | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Albums & Songs (Spotify Style)
-  const [albums, setAlbums] = useState<MusicAlbum[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_ALBUMS);
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return INITIAL_ALBUMS;
-  });
-
-  const [songs, setSongs] = useState<MusicSong[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_SONGS);
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return INITIAL_SONGS;
-  });
-
-  const [activeAlbumDetail, setActiveAlbumDetail] = useState<MusicAlbum | null>(null);
+  const [activeAlbumId, setActiveAlbumId] = useState<string | null>(null);
   const [isCreateAlbumModalOpen, setIsCreateAlbumModalOpen] = useState<boolean>(false);
   const [isCreateSongModalOpen, setIsCreateSongModalOpen] = useState<boolean>(false);
   const [selectedAlbumForNewSong, setSelectedAlbumForNewSong] = useState<string | null>(null);
 
-  // Sync state to LocalStorage safely (never crashes on quota overflow)
-  useEffect(() => {
-    safeStorageSet(STORAGE_KEY_CONTENT, items);
-  }, [items]);
-
-  useEffect(() => {
-    safeStorageSet(STORAGE_KEY_USER, currentUser);
-  }, [currentUser]);
-
-  useEffect(() => {
-    safeStorageSet(STORAGE_KEY_CHAT, chatMessages);
-  }, [chatMessages]);
-
-  useEffect(() => {
-    safeStorageSet(STORAGE_KEY_REPORTS, reports);
-  }, [reports]);
-
-  useEffect(() => {
-    safeStorageSet(STORAGE_KEY_MODERATION, moderationSettings);
-  }, [moderationSettings]);
-
-  useEffect(() => {
-    safeStorageSet(STORAGE_KEY_ALBUMS, albums);
-  }, [albums]);
-
-  useEffect(() => {
-    safeStorageSet(STORAGE_KEY_SONGS, songs);
-  }, [songs]);
-
-  const selectedItemIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    selectedItemIdRef.current = selectedItem?.id || null;
-  }, [selectedItem]);
-
-  const activeAlbumIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    activeAlbumIdRef.current = activeAlbumDetail?.id || null;
-  }, [activeAlbumDetail]);
-
-  const syncFromServer = useCallback(async () => {
-    try {
-      const res = await fetch('/api/db', { cache: 'no-store' });
-      if (!res.ok) return;
-      const dbData = await res.json();
-
-      if (Array.isArray(dbData.items)) {
-        const normalized = dbData.items.map(normalizeClientItem);
-        setItems(normalized);
-        if (selectedItemIdRef.current) {
-          const updatedSelected = normalized.find((i: ContentItem) => i.id === selectedItemIdRef.current);
-          setSelectedItem(updatedSelected || null);
-        }
-      }
-      if (Array.isArray(dbData.reports)) {
-        setReports(dbData.reports);
-      }
-      if (Array.isArray(dbData.chatMessages) && dbData.chatMessages.length > 0) {
-        setChatMessages(dbData.chatMessages);
-      }
-      if (Array.isArray(dbData.albums) && dbData.albums.length > 0) {
-        setAlbums(dbData.albums);
-        if (activeAlbumIdRef.current) {
-          const updatedAlbum = dbData.albums.find((a: MusicAlbum) => a.id === activeAlbumIdRef.current);
-          setActiveAlbumDetail(updatedAlbum || null);
-        }
-      }
-      if (Array.isArray(dbData.songs) && dbData.songs.length > 0) {
-        setSongs(dbData.songs);
-      }
-      if (dbData.moderationSettings) {
-        setModerationSettings(dbData.moderationSettings);
-      }
-    } catch {
-      // Running in pure client preview or offline
-    }
-  }, []);
-
-  // HYDRATE FROM SERVER DATABASE ON LOAD + LIVE SSE SYNC FOR ALL USERS
-  useEffect(() => {
-    syncFromServer();
-
-    let eventSource: EventSource | null = null;
-    let hasDisconnected = false;
-
-    try {
-      eventSource = new EventSource('/api/events');
-
-      eventSource.addEventListener('connected', () => {
-        if (hasDisconnected) {
-          hasDisconnected = false;
-          syncFromServer();
-        }
-      });
-
-      eventSource.addEventListener('db_update', (event: MessageEvent) => {
-        try {
-          const msg = JSON.parse(event.data);
-          const { type, payload } = msg || {};
-
-          if (type === 'item:created' && payload?.id) {
-            const incoming = normalizeClientItem(payload);
-            setItems(prev => {
-              if (prev.some(i => i.id === incoming.id)) {
-                return prev.map(i => (i.id === incoming.id ? incoming : i));
-              }
-              return [incoming, ...prev];
-            });
-          } else if (type === 'item:updated' && payload?.id) {
-            const incoming = normalizeClientItem(payload);
-            setItems(prev => prev.map(i => (i.id === incoming.id ? incoming : i)));
-            if (selectedItemIdRef.current === incoming.id) {
-              setSelectedItem(incoming);
-            }
-          } else if (type === 'item:deleted' && payload?.id) {
-            setItems(prev => prev.filter(i => i.id !== payload.id));
-            if (selectedItemIdRef.current === payload.id) {
-              setSelectedItem(null);
-            }
-          } else if (type === 'album:created' && payload?.id) {
-            setAlbums(prev => {
-              if (prev.some(a => a.id === payload.id)) {
-                return prev.map(a => (a.id === payload.id ? payload : a));
-              }
-              return [payload, ...prev];
-            });
-          } else if (type === 'album:updated' && payload?.id) {
-            setAlbums(prev => prev.map(a => (a.id === payload.id ? payload : a)));
-            if (activeAlbumIdRef.current === payload.id) {
-              setActiveAlbumDetail(payload);
-            }
-          } else if (type === 'album:deleted' && payload?.id) {
-            setAlbums(prev => prev.filter(a => a.id !== payload.id));
-            setSongs(prev => prev.filter(s => s.albumId !== payload.id));
-            if (activeAlbumIdRef.current === payload.id) {
-              setActiveAlbumDetail(null);
-            }
-          } else if (type === 'song:created' && payload?.id) {
-            setSongs(prev => {
-              if (prev.some(s => s.id === payload.id)) return prev;
-              if (payload.albumId) {
-                setAlbums(albPrev =>
-                  albPrev.map(a =>
-                    a.id === payload.albumId
-                      ? {
-                          ...a,
-                          songsCount: (a.songsCount || 0) + 1,
-                          totalDuration: (a.totalDuration || 0) + (payload.duration || 180),
-                        }
-                      : a
-                  )
-                );
-              }
-              return [payload, ...prev];
-            });
-          } else if (type === 'song:updated' && payload?.id) {
-            setSongs(prev => prev.map(s => (s.id === payload.id ? payload : s)));
-          } else if (type === 'song:deleted' && payload?.id) {
-            setSongs(prev => prev.filter(s => s.id !== payload.id));
-            if (payload.albumId) {
-              setAlbums(albPrev =>
-                albPrev.map(a =>
-                  a.id === payload.albumId
-                    ? {
-                        ...a,
-                        songsCount: Math.max(0, (a.songsCount || 1) - 1),
-                        totalDuration: Math.max(0, (a.totalDuration || 180) - (payload.duration || 180)),
-                      }
-                    : a
-                )
-              );
-            }
-          } else if (type === 'chat:created' && payload?.id) {
-            setChatMessages(prev => (prev.some(m => m.id === payload.id) ? prev : [...prev, payload]));
-          } else if (type === 'report:created' && payload?.id) {
-            setReports(prev => (prev.some(r => r.id === payload.id) ? prev : [payload, ...prev]));
-          } else if (type === 'report:updated' && payload?.id) {
-            setReports(prev => prev.map(r => (r.id === payload.id ? payload : r)));
-          } else if (type === 'moderation:updated' && payload) {
-            setModerationSettings(payload);
-          } else if (type === 'db:reset') {
-            setItems([]);
-            setSelectedItem(null);
-          } else if (type === 'db:imported') {
-            syncFromServer();
-          }
-        } catch {
-          // ignore malformed SSE payload
-        }
-      });
-
-      eventSource.onerror = () => {
-        hasDisconnected = true;
-      };
-    } catch {
-      // EventSource unsupported or offline
-    }
-
-    // Re-sync when user returns to tab/window
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        syncFromServer();
-      }
-    };
-    window.addEventListener('focus', syncFromServer);
-    document.addEventListener('visibilitychange', handleVisibility);
-
-    return () => {
-      eventSource?.close();
-      window.removeEventListener('focus', syncFromServer);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [syncFromServer]);
-
+  const toastTimerRef = useRef<number | null>(null);
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(prev => (prev === msg ? null : prev));
-    }, 3500);
+    }, 3800);
   };
 
-  // Helper to read local auth store
-  const getLocalAuth = () => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY_AUTH_LOCAL);
-      if (stored) return JSON.parse(stored);
-    } catch {
-      // ignore
-    }
-    return {
-      adminPassword: DEFAULT_ADMIN_PASSWORD,
-      adminRecoveryPin: DEFAULT_ADMIN_RECOVERY_PIN,
-      users: [] as any[],
-    };
-  };
+  // ==========================================
+  // 1. FIREBASE AUTH STATE & USER PROFILE SYNC
+  // ==========================================
+  useEffect(() => {
+    let unsubUserDoc: (() => void) | null = null;
 
-  const saveLocalAuth = (data: any) => {
-    try {
-      localStorage.setItem(STORAGE_KEY_AUTH_LOCAL, JSON.stringify(data));
-    } catch {
-      // ignore
-    }
-  };
-
-  // Secure Login
-  const login = async (email: string, password: string): Promise<{ success: boolean; error?: string }> => {
-    const cleanEmail = email.trim().toLowerCase();
-    const isAdminAccount =
-      cleanEmail === 'grupobassi@gmail.com' ||
-      cleanEmail === 'grupobassify@gmail.com' ||
-      cleanEmail === ADMIN_EMAIL.toLowerCase();
-
-    // 1. Try server API first
-    try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, password }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        return { success: false, error: data.error || 'Credenciales inválidas.' };
+    const unsubAuth = onAuthStateChanged(auth, async fbUser => {
+      if (unsubUserDoc) {
+        unsubUserDoc();
+        unsubUserDoc = null;
       }
 
-      const authenticatedUser: UserProfile = {
-        ...data.user,
-        avatar: data.user.avatar || (isAdminAccount ? DEFAULT_ADMIN_AVATAR : DEFAULT_GUEST_AVATAR),
-        isGuest: false,
-      };
+      setFirebaseUser(fbUser);
+      setAuthReady(true);
 
-      if (isAdminAccount) {
+      if (!fbUser) {
+        setHasAdminDoc(false);
+        sessionStorage.removeItem(STORAGE_KEY_ADMIN_VERIFIED);
+        setCurrentUser(DEFAULT_INITIAL_GUEST_USER);
+        return;
+      }
+
+      const cleanEmail = (fbUser.email || '').trim().toLowerCase();
+      let pendingMeta: { name?: string; avatar?: string } = {};
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY_PENDING_REG + fbUser.uid);
+        if (raw) pendingMeta = JSON.parse(raw);
+      } catch {
+        // ignore storage parse
+      }
+
+      // Check /admins/{uid} marker doc safely
+      let adminMarkerExists = false;
+      try {
+        const adminSnap = await getDoc(doc(db, 'admins', fbUser.uid));
+        adminMarkerExists = adminSnap.exists();
+      } catch {
+        adminMarkerExists = false;
+      }
+      setHasAdminDoc(adminMarkerExists);
+
+      const userIsAdmin =
+        !!fbUser.emailVerified && (isAdminEmail(cleanEmail) || adminMarkerExists);
+
+      if (userIsAdmin) {
         sessionStorage.setItem(STORAGE_KEY_ADMIN_VERIFIED, 'true');
       }
 
-      setCurrentUser(authenticatedUser);
-      showToast(isAdminAccount ? '¡Bienvenido Administrador Bassify!' : `Sesión iniciada como ${authenticatedUser.name}.`);
-      return { success: true };
-    } catch {
-      // 2. Client-side fallback if server is offline / standalone
-      const localAuth = getLocalAuth();
-      if (isAdminAccount) {
-        const isPasswordValid =
-          password === '@bassify.group.com&2011&' ||
-          password === localAuth.adminPassword ||
-          password === 'BassifyAdmin2026!';
-
-        if (!isPasswordValid) {
-          return {
-            success: false,
-            error: 'Contraseña de administrador incorrecta. La cuenta oficial está blindada.',
-          };
-        }
-
-        sessionStorage.setItem(STORAGE_KEY_ADMIN_VERIFIED, 'true');
-        setCurrentUser({
-          email: cleanEmail,
-          name: 'Bassify Admin',
-          avatar: DEFAULT_ADMIN_AVATAR,
-          role: 'admin',
-          status: 'online',
-          bio: 'Administrador oficial de Bassify Hub.',
-          joinedDate: 'Octubre 2026',
-          isGuest: false,
-        });
-        showToast('¡Bienvenido Administrador Bassify!');
-        return { success: true };
-      }
-
-      const foundUser = localAuth.users.find((u: any) => u.email.toLowerCase() === cleanEmail);
-      if (!foundUser) {
-        return { success: false, error: 'No se encontró cuenta con este correo. Puedes registrarte ahora.' };
-      }
-      if (foundUser.password !== password) {
-        return { success: false, error: 'Contraseña incorrecta.' };
-      }
-
-      const { password: _, ...safeUser } = foundUser;
-      setCurrentUser({ ...safeUser, isGuest: false });
-      showToast(`Sesión iniciada como ${safeUser.name}.`);
-      return { success: true };
-    }
-  };
-
-  // Secure Register
-  const register = async (email: string, name: string, password: string, avatar?: string): Promise<{ success: boolean; error?: string }> => {
-    const cleanEmail = email.trim().toLowerCase();
-
-    const isRestrictedAdmin =
-      cleanEmail === 'grupobassi@gmail.com' ||
-      cleanEmail === 'grupobassify@gmail.com' ||
-      cleanEmail === ADMIN_EMAIL.toLowerCase();
-
-    if (isRestrictedAdmin) {
-      return {
-        success: false,
-        error: 'Este correo está reservado para el Administrador oficial. Por favor inicia sesión.',
-      };
-    }
-
-    try {
-      const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, name, password, avatar }),
+      const defaultName =
+        fbUser.displayName?.trim() ||
+        pendingMeta.name?.trim() ||
+        (userIsAdmin ? 'Bassify Admin' : cleanEmail.split('@')[0] || 'Usuario');
+      const defaultAvatar =
+        fbUser.photoURL?.trim() ||
+        pendingMeta.avatar?.trim() ||
+        (userIsAdmin ? DEFAULT_ADMIN_AVATAR : DEFAULT_GUEST_AVATAR);
+      const defaultJoined = new Date().toLocaleDateString('es-ES', {
+        month: 'long',
+        year: 'numeric',
       });
-      const data = await res.json();
-      if (!res.ok) {
-        return { success: false, error: data.error || 'Error al crear la cuenta.' };
-      }
 
-      const newUser: UserProfile = {
-        ...data.user,
-        isGuest: false,
-      };
-      setCurrentUser(newUser);
-      showToast(`¡Cuenta creada con éxito! Bienvenido, ${newUser.name}.`);
-      return { success: true };
-    } catch {
-      // Local fallback
-      const localAuth = getLocalAuth();
-      if (localAuth.users.some((u: any) => u.email.toLowerCase() === cleanEmail)) {
-        return { success: false, error: 'Ya existe una cuenta con este correo.' };
-      }
-
-      const newUser = {
+      const baseProfile: UserProfile = {
+        uid: fbUser.uid,
         email: cleanEmail,
-        name: name.trim(),
-        password: password.trim(),
-        avatar: avatar || DEFAULT_GUEST_AVATAR,
-        role: 'user' as const,
-        status: 'online' as const,
-        joinedDate: new Date().toLocaleDateString('es-ES', { month: 'long', year: 'numeric' }),
-        bio: 'Miembro de la comunidad Bassify Hub.',
+        emailVerified: fbUser.emailVerified,
+        name: defaultName,
+        avatar: defaultAvatar,
+        role: userIsAdmin ? 'admin' : 'user',
+        status: 'online',
+        bio: userIsAdmin
+          ? 'Administrador oficial de Bassify Hub.'
+          : 'Miembro de la comunidad Bassify Hub.',
+        joinedDate: defaultJoined,
         bookmarks: [],
         isGuest: false,
       };
+      setCurrentUser(baseProfile);
 
-      localAuth.users.push(newUser);
-      saveLocalAuth(localAuth);
+      // Sync /users/{uid} in Firestore when email is verified (required by firestore.rules)
+      if (fbUser.emailVerified) {
+        const userRef = doc(db, 'users', fbUser.uid);
+        try {
+          const existingSnap = await getDoc(userRef);
+          if (!existingSnap.exists()) {
+            await setDoc(userRef, {
+              uid: fbUser.uid,
+              email: fbUser.email || cleanEmail,
+              name: clampStr(defaultName, 80, 'Usuario'),
+              avatar: clampStr(defaultAvatar, 2000, ''),
+              bio: clampStr(baseProfile.bio, 500, ''),
+              role: 'user', // Rule requires role == 'user' on user-created profiles
+              status: 'online',
+              joinedDate: clampStr(defaultJoined, 60, '2026'),
+              bookmarks: [],
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            try {
+              localStorage.removeItem(STORAGE_KEY_PENDING_REG + fbUser.uid);
+            } catch {
+              // ignore
+            }
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, `users/${fbUser.uid}`);
+        }
 
-      const { password: _, ...safeUser } = newUser;
-      setCurrentUser(safeUser);
-      showToast(`¡Cuenta creada con éxito! Bienvenido, ${safeUser.name}.`);
+        unsubUserDoc = onSnapshot(
+          userRef,
+          snap => {
+            if (!snap.exists()) return;
+            const d = snap.data();
+            setCurrentUser(prev => ({
+              ...prev,
+              uid: fbUser.uid,
+              email: cleanEmail,
+              emailVerified: fbUser.emailVerified,
+              name: d.name || prev.name,
+              avatar: d.avatar || prev.avatar,
+              bio: d.bio ?? prev.bio,
+              role: userIsAdmin ? 'admin' : d.role === 'admin' ? 'admin' : 'user',
+              status: d.status || 'online',
+              joinedDate: d.joinedDate || prev.joinedDate,
+              bookmarks: Array.isArray(d.bookmarks) ? d.bookmarks : [],
+              isGuest: false,
+            }));
+          },
+          err => {
+            handleFirestoreError(err, OperationType.GET, `users/${fbUser.uid}`);
+          }
+        );
+      }
+    });
+
+    return () => {
+      if (unsubUserDoc) unsubUserDoc();
+      unsubAuth();
+    };
+  }, []);
+
+  // ==========================================
+  // 2. REAL-TIME PUBLIC FIRESTORE LISTENERS
+  // ==========================================
+  useEffect(() => {
+    const itemsQuery = query(collection(db, 'items'), where('visibility', '==', 'public'));
+    const unsubItems = onSnapshot(
+      itemsQuery,
+      snapshot => {
+        const loaded: ContentItem[] = snapshot.docs.map(d => {
+          const data = d.data();
+          return {
+            id: data.id || d.id,
+            type: data.type || 'game',
+            status: data.status || 'published',
+            title: data.title || '',
+            developer: data.developer || 'Bassify Studios',
+            genre: data.genre || 'General',
+            shortDescription: data.shortDescription || '',
+            description: data.description || '',
+            logoUrl: data.logoUrl || '',
+            bannerUrl: data.bannerUrl || '',
+            screenshots: Array.isArray(data.screenshots) ? data.screenshots : [],
+            downloadUrl: data.downloadUrl || '#',
+            fileSize: data.fileSize || '100 MB',
+            version: data.version || 'v1.0.0',
+            rating: typeof data.rating === 'number' ? data.rating : 5.0,
+            reviewCount: typeof data.reviewCount === 'number' ? data.reviewCount : 0,
+            downloadsCount: data.downloadsCount || '1.000+',
+            releaseDate: data.releaseDate || '',
+            eventDate: data.eventDate || undefined,
+            eventLocation: data.eventLocation || undefined,
+            updateNotes: data.updateNotes || undefined,
+            isOfficialBassify: !!data.isOfficialBassify,
+            isFeatured: !!data.isFeatured,
+            authorUid: data.authorUid || '',
+            authorEmail: ADMIN_EMAIL,
+            createdAt: toIsoTimestamp(data.createdAt),
+            comments: [],
+            likes: 0,
+            likedBy: [],
+          };
+        });
+        setRawItems(loaded);
+      },
+      err => {
+        handleFirestoreError(err, OperationType.LIST, 'items');
+      }
+    );
+
+    const itemLikesQuery = query(collection(db, 'itemLikes'), where('visibility', '==', 'public'));
+    const unsubItemLikes = onSnapshot(
+      itemLikesQuery,
+      snapshot => {
+        setRawItemLikes(
+          snapshot.docs.map(d => ({
+            id: d.id,
+            uid: String(d.data().uid || ''),
+            targetId: String(d.data().itemId || ''),
+          }))
+        );
+      },
+      err => {
+        handleFirestoreError(err, OperationType.LIST, 'itemLikes');
+      }
+    );
+
+    const itemCommentsQuery = query(collection(db, 'itemComments'), where('visibility', '==', 'public'));
+    const unsubItemComments = onSnapshot(
+      itemCommentsQuery,
+      snapshot => {
+        const list: RawCommentDoc[] = snapshot.docs.map(d => {
+          const data = d.data();
+          return {
+            id: data.id || d.id,
+            itemId: String(data.itemId || ''),
+            authorUid: String(data.authorUid || ''),
+            authorName: String(data.authorName || 'Usuario'),
+            authorAvatar: String(data.authorAvatar || ''),
+            authorIsAdmin: !!data.authorIsAdmin,
+            rating: typeof data.rating === 'number' ? data.rating : 5,
+            content: String(data.content || ''),
+            timestamp: String(data.timestamp || 'Justo ahora'),
+            createdAt: toIsoTimestamp(data.createdAt),
+          };
+        });
+        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setRawItemComments(list);
+      },
+      err => {
+        handleFirestoreError(err, OperationType.LIST, 'itemComments');
+      }
+    );
+
+    const commentLikesQuery = query(collection(db, 'commentLikes'), where('visibility', '==', 'public'));
+    const unsubCommentLikes = onSnapshot(
+      commentLikesQuery,
+      snapshot => {
+        setRawCommentLikes(
+          snapshot.docs.map(d => ({
+            id: d.id,
+            uid: String(d.data().uid || ''),
+            targetId: String(d.data().commentId || ''),
+          }))
+        );
+      },
+      err => {
+        handleFirestoreError(err, OperationType.LIST, 'commentLikes');
+      }
+    );
+
+    const albumsQuery = query(collection(db, 'albums'), where('visibility', '==', 'public'));
+    const unsubAlbums = onSnapshot(
+      albumsQuery,
+      snapshot => {
+        setAlbumsLoadedFromDb(true);
+        if (snapshot.empty) {
+          setRawAlbums(INITIAL_ALBUMS);
+          return;
+        }
+        const loaded: MusicAlbum[] = snapshot.docs.map(d => {
+          const data = d.data();
+          return {
+            id: data.id || d.id,
+            title: data.title || '',
+            artist: data.artist || '',
+            description: data.description || '',
+            coverUrl: data.coverUrl || '',
+            genre: data.genre || 'Varios',
+            releaseYear: data.releaseYear || '2026',
+            songsCount: typeof data.songsCount === 'number' ? data.songsCount : 0,
+            totalDuration: typeof data.totalDuration === 'number' ? data.totalDuration : 0,
+            authorUid: data.authorUid || '',
+            authorEmail: ADMIN_EMAIL,
+            isOfficial: !!data.isOfficial,
+            createdAt: toIsoTimestamp(data.createdAt),
+          };
+        });
+        loaded.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setRawAlbums(loaded);
+      },
+      err => {
+        handleFirestoreError(err, OperationType.LIST, 'albums');
+      }
+    );
+
+    const songsQuery = query(collection(db, 'songs'), where('visibility', '==', 'public'));
+    const unsubSongs = onSnapshot(
+      songsQuery,
+      snapshot => {
+        setSongsLoadedFromDb(true);
+        if (snapshot.empty) {
+          setRawSongs(INITIAL_SONGS);
+          return;
+        }
+        const loaded: MusicSong[] = snapshot.docs.map(d => {
+          const data = d.data();
+          return {
+            id: data.id || d.id,
+            title: data.title || '',
+            artist: data.artist || '',
+            albumId: data.albumId || '',
+            albumTitle: data.albumTitle || '',
+            coverUrl: data.coverUrl || '',
+            audioUrl: data.audioUrl || '',
+            duration: typeof data.duration === 'number' ? data.duration : 180,
+            durationFormatted: data.durationFormatted || '3:00',
+            authorUid: data.authorUid || '',
+            createdAt: toIsoTimestamp(data.createdAt),
+            likes: 0,
+            likedBy: [],
+          };
+        });
+        loaded.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setRawSongs(loaded);
+      },
+      err => {
+        handleFirestoreError(err, OperationType.LIST, 'songs');
+      }
+    );
+
+    const songLikesQuery = query(collection(db, 'songLikes'), where('visibility', '==', 'public'));
+    const unsubSongLikes = onSnapshot(
+      songLikesQuery,
+      snapshot => {
+        setRawSongLikes(
+          snapshot.docs.map(d => ({
+            id: d.id,
+            uid: String(d.data().uid || ''),
+            targetId: String(d.data().songId || ''),
+          }))
+        );
+      },
+      err => {
+        handleFirestoreError(err, OperationType.LIST, 'songLikes');
+      }
+    );
+
+    const chatQuery = query(collection(db, 'chatMessages'), where('visibility', '==', 'public'));
+    const unsubChat = onSnapshot(
+      chatQuery,
+      snapshot => {
+        if (snapshot.empty) {
+          setChatMessages(INITIAL_CHAT_MESSAGES);
+          return;
+        }
+        const msgs = snapshot.docs.map(d => {
+          const data = d.data();
+          return {
+            id: data.id || d.id,
+            channelId: data.channelId || 'general',
+            authorUid: data.authorUid || '',
+            authorEmail: data.isAdmin ? ADMIN_EMAIL : String(data.authorUid || 'miembro'),
+            authorName: data.authorName || 'Usuario',
+            authorAvatar: data.authorAvatar || DEFAULT_GUEST_AVATAR,
+            isAdmin: !!data.isAdmin,
+            content: data.content || '',
+            timestamp: data.timestamp || '',
+            _createdMs: new Date(toIsoTimestamp(data.createdAt)).getTime(),
+          };
+        });
+        msgs.sort((a, b) => a._createdMs - b._createdMs);
+        setChatMessages(msgs.map(({ _createdMs: _, ...m }) => m));
+      },
+      err => {
+        handleFirestoreError(err, OperationType.LIST, 'chatMessages');
+      }
+    );
+
+    const unsubModeration = onSnapshot(
+      doc(db, 'settings', 'moderation'),
+      snap => {
+        if (snap.exists()) {
+          const data = snap.data();
+          setModerationSettings({
+            autoCensorProfanity: data.autoCensorProfanity !== false,
+            blockOffensiveSubmission: !!data.blockOffensiveSubmission,
+            customBadWords: Array.isArray(data.customBadWords) ? data.customBadWords : [],
+          });
+        }
+      },
+      err => {
+        handleFirestoreError(err, OperationType.GET, 'settings/moderation');
+      }
+    );
+
+    return () => {
+      unsubItems();
+      unsubItemLikes();
+      unsubItemComments();
+      unsubCommentLikes();
+      unsubAlbums();
+      unsubSongs();
+      unsubSongLikes();
+      unsubChat();
+      unsubModeration();
+    };
+  }, []);
+
+  // ==========================================
+  // 3. PROTECTED REPORTS LISTENER (AUTH-GATED)
+  // ==========================================
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !firebaseUser.emailVerified) {
+      setReports([]);
+      return;
+    }
+
+    const reportsQuery = isAdmin
+      ? collection(db, 'reports')
+      : query(collection(db, 'reports'), where('reportedByUid', '==', firebaseUser.uid));
+
+    const unsubReports = onSnapshot(
+      reportsQuery,
+      snapshot => {
+        const list: ReportItem[] = snapshot.docs.map(d => {
+          const data = d.data();
+          return {
+            id: data.id || d.id,
+            targetType: data.targetType || 'content',
+            targetId: data.targetId || '',
+            targetTitle: data.targetTitle || undefined,
+            reportedContent: data.reportedContent || '',
+            authorEmail: 'Comunidad',
+            reportedByUid: data.reportedByUid || '',
+            reportedByEmail: data.reportedByUid === firebaseUser.uid ? currentUser.email : data.reportedByName || 'Usuario',
+            reportedByName: data.reportedByName || 'Usuario',
+            reason: data.reason || 'other',
+            reasonText: data.reasonText || 'Otro motivo',
+            details: data.details || undefined,
+            status: data.status || 'pending',
+            actionTakenNotes: data.actionTakenNotes || undefined,
+            createdAt: toIsoTimestamp(data.createdAt),
+          };
+        });
+        list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        setReports(list);
+      },
+      err => {
+        handleFirestoreError(err, OperationType.LIST, 'reports');
+      }
+    );
+
+    return () => unsubReports();
+  }, [authReady, firebaseUser, isAdmin, currentUser.email]);
+
+  // ==========================================
+  // 4. SEED DEFAULT MUSIC CATALOG WHEN ADMIN CONNECTS
+  // ==========================================
+  const seededDefaultMusicRef = useRef(false);
+  useEffect(() => {
+    if (!isAdmin || !firebaseUser?.emailVerified || !albumsLoadedFromDb || !songsLoadedFromDb) return;
+    if (seededDefaultMusicRef.current) return;
+
+    const seedMusicIfNeeded = async () => {
+      try {
+        const albSnap = await getDocs(query(collection(db, 'albums'), where('visibility', '==', 'public')));
+        if (!albSnap.empty) {
+          seededDefaultMusicRef.current = true;
+          return;
+        }
+        seededDefaultMusicRef.current = true;
+        const batch = writeBatch(db);
+        for (const alb of INITIAL_ALBUMS) {
+          batch.set(doc(db, 'albums', alb.id), {
+            id: alb.id,
+            title: clampStr(alb.title, 160),
+            artist: clampStr(alb.artist, 120),
+            description: clampStr(alb.description, 2000),
+            coverUrl: clampStr(alb.coverUrl, 2000),
+            genre: clampStr(alb.genre, 80),
+            releaseYear: clampStr(alb.releaseYear, 20),
+            songsCount: alb.songsCount || 1,
+            totalDuration: alb.totalDuration || 182,
+            authorUid: firebaseUser.uid,
+            isOfficial: true,
+            visibility: 'public',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+
+        const songBatch = writeBatch(db);
+        for (const s of INITIAL_SONGS) {
+          songBatch.set(doc(db, 'songs', s.id), {
+            id: s.id,
+            title: clampStr(s.title, 160),
+            artist: clampStr(s.artist, 120),
+            albumId: s.albumId,
+            albumTitle: clampStr(s.albumTitle || '', 160),
+            coverUrl: clampStr(s.coverUrl, 2000),
+            audioUrl: clampStr(s.audioUrl, 2000),
+            duration: s.duration || 182,
+            durationFormatted: clampStr(s.durationFormatted || '3:02', 20),
+            authorUid: firebaseUser.uid,
+            visibility: 'public',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await songBatch.commit();
+      } catch (err) {
+        console.warn('No se pudo inicializar catálogo musical por defecto:', err);
+      }
+    };
+
+    seedMusicIfNeeded();
+  }, [isAdmin, firebaseUser, albumsLoadedFromDb, songsLoadedFromDb]);
+
+  // ==========================================
+  // 5. MERGE INTERACTION COLLECTIONS INTO ITEMS & SONGS
+  // ==========================================
+  const items: ContentItem[] = useMemo(() => {
+    const likesByItem = new Map<string, string[]>();
+    for (const l of rawItemLikes) {
+      const list = likesByItem.get(l.targetId) || [];
+      if (firebaseUser && l.uid === firebaseUser.uid) {
+        list.push(currentUser.email);
+      } else {
+        list.push(l.uid);
+      }
+      likesByItem.set(l.targetId, list);
+    }
+
+    const commentLikesByComment = new Map<string, string[]>();
+    for (const l of rawCommentLikes) {
+      const list = commentLikesByComment.get(l.targetId) || [];
+      if (firebaseUser && l.uid === firebaseUser.uid) {
+        list.push(currentUser.email);
+      } else {
+        list.push(l.uid);
+      }
+      commentLikesByComment.set(l.targetId, list);
+    }
+
+    const commentsByItem = new Map<string, CommentItem[]>();
+    for (const c of rawItemComments) {
+      const cLikes = commentLikesByComment.get(c.id) || [];
+      const mappedEmail =
+        firebaseUser && c.authorUid === firebaseUser.uid
+          ? currentUser.email
+          : c.authorIsAdmin
+          ? ADMIN_EMAIL
+          : c.authorUid;
+      const mappedComment: CommentItem = {
+        id: c.id,
+        itemId: c.itemId,
+        authorUid: c.authorUid,
+        authorEmail: mappedEmail,
+        authorName: c.authorName,
+        authorAvatar: c.authorAvatar,
+        authorIsAdmin: c.authorIsAdmin,
+        rating: c.rating,
+        content: c.content,
+        timestamp: c.timestamp,
+        likes: cLikes.length,
+        likedBy: cLikes,
+      };
+      const arr = commentsByItem.get(c.itemId) || [];
+      arr.push(mappedComment);
+      commentsByItem.set(c.itemId, arr);
+    }
+
+    return rawItems.map(item => {
+      const itemLikedBy = likesByItem.get(item.id) || [];
+      const itemComments = commentsByItem.get(item.id) || [];
+      const computedRating =
+        itemComments.length > 0
+          ? Number(
+              (
+                itemComments.reduce((sum, c) => sum + (Number(c.rating) || 5), 0) /
+                itemComments.length
+              ).toFixed(1)
+            )
+          : item.rating || 5.0;
+
+      return {
+        ...item,
+        likes: itemLikedBy.length,
+        likedBy: itemLikedBy,
+        comments: itemComments,
+        reviewCount: itemComments.length,
+        rating: computedRating,
+      };
+    });
+  }, [rawItems, rawItemLikes, rawItemComments, rawCommentLikes, firebaseUser, currentUser.email]);
+
+  const songs: MusicSong[] = useMemo(() => {
+    const likesBySong = new Map<string, string[]>();
+    for (const l of rawSongLikes) {
+      const list = likesBySong.get(l.targetId) || [];
+      if (firebaseUser && l.uid === firebaseUser.uid) {
+        list.push(currentUser.email);
+      } else {
+        list.push(l.uid);
+      }
+      likesBySong.set(l.targetId, list);
+    }
+
+    return rawSongs.map(song => {
+      const sLikes = likesBySong.get(song.id) || [];
+      return {
+        ...song,
+        likes: sLikes.length,
+        likedBy: sLikes,
+      };
+    });
+  }, [rawSongs, rawSongLikes, firebaseUser, currentUser.email]);
+
+  const albums: MusicAlbum[] = useMemo(() => {
+    return rawAlbums.map(album => {
+      const albumSongs = songs.filter(s => s.albumId === album.id);
+      const totalDur = albumSongs.reduce((acc, s) => acc + (s.duration || 180), 0);
+      return {
+        ...album,
+        songsCount: albumSongs.length > 0 ? albumSongs.length : album.songsCount || 0,
+        totalDuration: albumSongs.length > 0 ? totalDur : album.totalDuration || 0,
+      };
+    });
+  }, [rawAlbums, songs]);
+
+  const selectedItem = useMemo(
+    () => (selectedItemId ? items.find(i => i.id === selectedItemId) || null : null),
+    [items, selectedItemId]
+  );
+  const setSelectedItem = (item: ContentItem | null) => {
+    setSelectedItemId(item ? item.id : null);
+  };
+
+  const activeAlbumDetail = useMemo(
+    () => (activeAlbumId ? albums.find(a => a.id === activeAlbumId) || null : null),
+    [albums, activeAlbumId]
+  );
+  const setActiveAlbumDetail = (album: MusicAlbum | null) => {
+    setActiveAlbumId(album ? album.id : null);
+  };
+
+  // ==========================================
+  // 6. AUTHENTICATION ACTIONS (FIREBASE AUTH)
+  // ==========================================
+  const loginWithGoogle = async (): Promise<{ success: boolean; error?: string }> => {
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const cleanEmail = (cred.user.email || '').trim().toLowerCase();
+      const adminUser = isAdminEmail(cleanEmail);
+      showToast(
+        adminUser
+          ? '¡Bienvenido Administrador Bassify (Firebase)!'
+          : `Sesión iniciada con Google como ${cred.user.displayName || cleanEmail}.`
+      );
       return { success: true };
+    } catch (err: any) {
+      return { success: false, error: mapAuthErrorToSpanish(err) };
     }
   };
 
-  // Change Admin Password
+  const login = async (email: string, password: string): Promise<{ success: boolean; error?: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    const tryingAdmin = isAdminEmail(cleanEmail);
+
+    try {
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      if (!cred.user.emailVerified) {
+        sendEmailVerification(cred.user).catch(() => {});
+        showToast('Sesión iniciada. Verifica tu correo electrónico para habilitar publicaciones y likes.');
+      } else {
+        showToast(
+          tryingAdmin
+            ? '¡Bienvenido Administrador Bassify!'
+            : `Sesión iniciada como ${cred.user.displayName || cleanEmail}.`
+        );
+      }
+      return { success: true };
+    } catch (err: any) {
+      // If admin uses the verified master password and Firebase Email/Password account hasn't been created yet,
+      // try provisioning it once in Firebase Auth automatically.
+      if (
+        tryingAdmin &&
+        (err?.code === 'auth/user-not-found' || err?.code === 'auth/invalid-credential') &&
+        (password === DEFAULT_ADMIN_PASSWORD || password === 'BassifyAdmin2026!')
+      ) {
+        try {
+          const created = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+          await updateProfile(created.user, { displayName: 'Bassify Admin' });
+          await sendEmailVerification(created.user).catch(() => {});
+          showToast(
+            'Cuenta admin creada en Firebase. Verifica tu correo o inicia sesión con Google para activar todos los permisos.'
+          );
+          return { success: true };
+        } catch (regErr: any) {
+          return { success: false, error: mapAuthErrorToSpanish(regErr) };
+        }
+      }
+      return { success: false, error: mapAuthErrorToSpanish(err) };
+    }
+  };
+
+  const register = async (
+    email: string,
+    name: string,
+    password: string,
+    avatar?: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (isAdminEmail(cleanEmail)) {
+      return {
+        success: false,
+        error: 'Este correo está reservado para el Administrador oficial. Inicia sesión con Google o contraseña.',
+      };
+    }
+
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+      const cleanName = clampStr(name, 80, cleanEmail.split('@')[0] || 'Usuario');
+      const cleanAvatar = clampStr(avatar || DEFAULT_GUEST_AVATAR, 2000, DEFAULT_GUEST_AVATAR);
+
+      try {
+        localStorage.setItem(
+          STORAGE_KEY_PENDING_REG + cred.user.uid,
+          JSON.stringify({ name: cleanName, avatar: cleanAvatar })
+        );
+      } catch {
+        // ignore storage error
+      }
+
+      await updateProfile(cred.user, {
+        displayName: cleanName,
+      }).catch(() => {});
+
+      await sendEmailVerification(cred.user).catch(() => {});
+      showToast(`¡Cuenta creada en Firebase! Revisa ${cleanEmail} para verificar tu correo.`);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: mapAuthErrorToSpanish(err) };
+    }
+  };
+
+  const sendPasswordReset = async (email: string): Promise<{ success: boolean; error?: string }> => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      return { success: false, error: 'Ingresa tu correo electrónico.' };
+    }
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      showToast(`Correo de restablecimiento enviado a ${cleanEmail}.`);
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: mapAuthErrorToSpanish(err) };
+    }
+  };
+
+  const resendVerificationEmail = async (): Promise<{ success: boolean; error?: string }> => {
+    if (!auth.currentUser) {
+      return { success: false, error: 'Debes iniciar sesión primero.' };
+    }
+    try {
+      await sendEmailVerification(auth.currentUser);
+      showToast('Correo de verificación reenviado. Revisa tu bandeja de entrada.');
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: mapAuthErrorToSpanish(err) };
+    }
+  };
+
+  const changeUserPassword = async (
+    currentPassword: string,
+    newPassword: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (!auth.currentUser || !auth.currentUser.email) {
+      return { success: false, error: 'Debes iniciar sesión primero.' };
+    }
+    try {
+      if (currentPassword) {
+        const cred = EmailAuthProvider.credential(auth.currentUser.email, currentPassword);
+        await reauthenticateWithCredential(auth.currentUser, cred);
+      }
+      await updatePassword(auth.currentUser, newPassword.trim());
+      showToast('¡Contraseña actualizada correctamente en Firebase!');
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: mapAuthErrorToSpanish(err) };
+    }
+  };
+
   const changeAdminPassword = async (
     currentPassword: string,
     newPassword: string,
-    recoveryPin?: string
+    _recoveryPin?: string
   ): Promise<{ success: boolean; error?: string }> => {
-    try {
-      const res = await fetch('/api/auth/change-admin-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ currentPassword, newPassword, recoveryPin }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        return { success: false, error: data.error || 'Error al cambiar la contraseña.' };
-      }
-      // Also update local
-      const localAuth = getLocalAuth();
-      localAuth.adminPassword = newPassword.trim();
-      saveLocalAuth(localAuth);
-      showToast('¡Contraseña de administrador actualizada con éxito!');
-      return { success: true };
-    } catch {
-      const localAuth = getLocalAuth();
-      const isCurrentValid = currentPassword && currentPassword === localAuth.adminPassword;
-      const isPinValid = recoveryPin && recoveryPin === localAuth.adminRecoveryPin;
-
-      if (!isCurrentValid && !isPinValid) {
-        return { success: false, error: 'La contraseña actual o el PIN maestro son incorrectos.' };
-      }
-
-      localAuth.adminPassword = newPassword.trim();
-      saveLocalAuth(localAuth);
-      showToast('¡Contraseña de administrador actualizada con éxito!');
-      return { success: true };
-    }
+    return changeUserPassword(currentPassword, newPassword);
   };
 
-  // Reset Account / Admin Password using recovery PIN
   const resetAdminPassword = async (
     recoveryPin: string,
     newPassword: string,
     email?: string
   ): Promise<{ success: boolean; error?: string }> => {
-    const targetEmail = (email || ADMIN_EMAIL).trim().toLowerCase();
-    try {
-      const res = await fetch('/api/auth/reset-admin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ recoveryPin, newPassword, email: targetEmail }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        return { success: false, error: data.error || 'Error al restablecer la contraseña.' };
-      }
-      if (targetEmail === ADMIN_EMAIL.toLowerCase()) {
-        const localAuth = getLocalAuth();
-        localAuth.adminPassword = newPassword.trim();
-        saveLocalAuth(localAuth);
-      } else {
-        const localAuth = getLocalAuth();
-        const uIdx = (localAuth.users || []).findIndex((u: any) => u.email.toLowerCase() === targetEmail);
-        if (uIdx !== -1) {
-          localAuth.users[uIdx].password = newPassword.trim();
-          saveLocalAuth(localAuth);
-        }
-      }
-      showToast('¡Contraseña restablecida con éxito!');
-      return { success: true };
-    } catch {
-      const localAuth = getLocalAuth();
-      if (targetEmail === ADMIN_EMAIL.toLowerCase()) {
-        if (recoveryPin !== localAuth.adminRecoveryPin) {
-          return { success: false, error: 'El PIN de seguridad de recuperación es incorrecto.' };
-        }
-        localAuth.adminPassword = newPassword.trim();
-        saveLocalAuth(localAuth);
-        showToast('¡Contraseña restablecida con éxito!');
-        return { success: true };
-      } else {
-        const uIdx = (localAuth.users || []).findIndex((u: any) => u.email.toLowerCase() === targetEmail);
-        if (uIdx !== -1) {
-          localAuth.users[uIdx].password = newPassword.trim();
-          saveLocalAuth(localAuth);
-          showToast('¡Contraseña restablecida con éxito!');
-          return { success: true };
-        }
-        return { success: false, error: 'No se encontró una cuenta con ese correo.' };
-      }
+    const targetEmail = (email || ADMIN_EMAIL).trim();
+    if (isAdminEmail(targetEmail) && recoveryPin === DEFAULT_ADMIN_RECOVERY_PIN && newPassword) {
+      return sendPasswordReset(targetEmail);
     }
+    return sendPasswordReset(targetEmail);
   };
 
-  const loginAs = (email: string, name?: string) => {
+  const loginAs = (email: string, _name?: string) => {
     const cleanEmail = email.trim().toLowerCase();
-    // CRITICAL: Block unauthorized login as admin through loginAs!
-    const isAdminAccount =
-      cleanEmail === 'grupobassi@gmail.com' ||
-      cleanEmail === 'grupobassify@gmail.com' ||
-      cleanEmail === ADMIN_EMAIL.toLowerCase();
-
-    if (isAdminAccount) {
+    if (isAdminEmail(cleanEmail)) {
       setIsAuthModalOpen(true);
-      showToast('La cuenta oficial está protegida. Ingresa tu contraseña.');
+      showToast('La cuenta oficial está protegida. Inicia sesión con Google o contraseña.');
       return;
     }
-
-    const newUser: UserProfile = {
-      email: cleanEmail,
-      name: name?.trim() || cleanEmail.split('@')[0],
-      avatar: DEFAULT_GUEST_AVATAR,
-      role: 'user',
-      status: 'online',
-      bio: 'Miembro de la comunidad Bassify Hub',
-      joinedDate: 'Octubre 2026',
-      bookmarks: [],
-      isGuest: false,
-    };
-    setCurrentUser(newUser);
-    showToast(`Sesión iniciada como ${newUser.name}.`);
+    setIsAuthModalOpen(true);
   };
 
-  const logout = () => {
+  const logout = async () => {
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore
+    }
     sessionStorage.removeItem(STORAGE_KEY_ADMIN_VERIFIED);
     setCurrentUser(DEFAULT_INITIAL_GUEST_USER);
     showToast('Sesión cerrada. Ahora estás en modo Invitado.');
   };
 
-  // Profile Update
-  const updateUserProfile = (settings: { name?: string; avatar?: string; bio?: string }) => {
+  // ==========================================
+  // 7. USER PROFILE & BOOKMARKS (FIRESTORE)
+  // ==========================================
+  const requireVerifiedAuth = (actionLabel: string): boolean => {
+    if (!firebaseUser) {
+      showToast(`Inicia sesión para ${actionLabel}.`);
+      setIsAuthModalOpen(true);
+      return false;
+    }
+    if (!firebaseUser.emailVerified) {
+      showToast('Verifica tu correo electrónico (o usa Google) para guardar cambios en la nube.');
+      return false;
+    }
+    return true;
+  };
+
+  const updateUserProfile = async (settings: { name?: string; avatar?: string; bio?: string }) => {
+    const newName = clampStr(settings.name || currentUser.name, 80, currentUser.name);
+    const newAvatar = clampStr(settings.avatar || currentUser.avatar, 2000, currentUser.avatar);
+    const newBio = clampStr(
+      settings.bio !== undefined ? settings.bio : currentUser.bio || '',
+      500,
+      ''
+    );
+
     setCurrentUser(prev => ({
       ...prev,
-      name: settings.name?.trim() || prev.name,
-      avatar: settings.avatar?.trim() || prev.avatar,
-      bio: settings.bio !== undefined ? settings.bio.trim() : prev.bio,
+      name: newName,
+      avatar: newAvatar,
+      bio: newBio,
     }));
+
+    if (firebaseUser && firebaseUser.emailVerified) {
+      const userPath = `users/${firebaseUser.uid}`;
+      try {
+        await updateDoc(doc(db, 'users', firebaseUser.uid), {
+          name: newName,
+          avatar: newAvatar,
+          bio: newBio,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, userPath);
+      }
+    }
     showToast('Perfil de usuario actualizado correctamente.');
   };
 
-  // Bookmarks Management
   const isBookmarked = (itemId: string) => {
     return (currentUser.bookmarks || []).includes(itemId);
   };
 
-  const toggleBookmark = (itemId: string) => {
+  const toggleBookmark = async (itemId: string) => {
+    if (!requireVerifiedAuth('guardar en favoritos')) return;
     const currentBookmarks = currentUser.bookmarks || [];
     const hasBookmark = currentBookmarks.includes(itemId);
-    const updatedBookmarks = hasBookmark
-      ? currentBookmarks.filter(id => id !== itemId)
-      : [...currentBookmarks, itemId];
+    const updatedBookmarks = (
+      hasBookmark
+        ? currentBookmarks.filter(id => id !== itemId)
+        : [...currentBookmarks, itemId]
+    ).slice(0, 200);
 
     setCurrentUser(prev => ({
       ...prev,
       bookmarks: updatedBookmarks,
     }));
 
-    showToast(hasBookmark ? 'Eliminado de tus guardados.' : 'Guardado en tu perfil.');
+    if (firebaseUser && firebaseUser.emailVerified) {
+      const userPath = `users/${firebaseUser.uid}`;
+      try {
+        await updateDoc(doc(db, 'users', firebaseUser.uid), {
+          bookmarks: updatedBookmarks,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, userPath);
+      }
+    }
+
+    showToast(hasBookmark ? 'Eliminado de tus guardados.' : 'Guardado en tu perfil de Firebase.');
   };
 
-  // Clear all content (admin action)
   const clearAllContent = async () => {
-    if (!isAdmin) {
-      showToast('Solo el administrador puede reiniciar los contenidos.');
+    if (!isAdmin || !firebaseUser) {
+      showToast('Solo el administrador verificado puede reiniciar los contenidos.');
       return;
     }
-    setItems([]);
-    setSelectedItem(null);
-
     try {
-      await fetch('/api/db/reset', { method: 'POST' });
-    } catch {
-      // offline fallback
+      const batch = writeBatch(db);
+      for (const item of rawItems) {
+        batch.delete(doc(db, 'items', item.id));
+      }
+      await batch.commit();
+      setSelectedItemId(null);
+      showToast('Todos los contenidos han sido eliminados de Firebase.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, 'items');
     }
-
-    showToast('Todos los contenidos han sido eliminados de la base de datos.');
   };
 
   // Content Filtering logic
@@ -962,23 +1311,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       else if (activeSection === 'updates') matchesSection = item.status === 'update';
 
       if (!matchesSection) return false;
+      if (selectedGenre !== 'all' && item.genre !== selectedGenre) return false;
 
-      // Genre filter
-      if (selectedGenre !== 'all' && item.genre !== selectedGenre) {
-        return false;
-      }
-
-      // Search query
       if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase();
+        const q = searchQuery.toLowerCase();
         return (
-          item.title.toLowerCase().includes(query) ||
-          item.developer.toLowerCase().includes(query) ||
-          item.genre.toLowerCase().includes(query) ||
-          item.shortDescription.toLowerCase().includes(query)
+          item.title.toLowerCase().includes(q) ||
+          item.developer.toLowerCase().includes(q) ||
+          item.genre.toLowerCase().includes(q) ||
+          item.shortDescription.toLowerCase().includes(q)
         );
       }
-
       return true;
     })
     .sort((a, b) => {
@@ -987,67 +1330,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
 
-  // Admin Actions: ADD ITEM
+  // ==========================================
+  // 8. CONTENT ITEMS CRUD (FIRESTORE)
+  // ==========================================
   const addItem = async (
     itemData: Omit<ContentItem, 'id' | 'createdAt' | 'comments' | 'likes' | 'likedBy'>
   ): Promise<{ success: boolean; error?: string }> => {
-    if (!isAdmin) {
-      const err = 'Acceso denegado: Solo grupobassify@gmail.com puede subir contenidos.';
+    if (!isAdmin || !firebaseUser) {
+      const err = 'Acceso denegado: Inicia sesión con la cuenta de administrador verificada en Firebase.';
       showToast(err);
       return { success: false, error: err };
     }
 
-    // Ensure any inline large base64 images are uploaded as /uploads/... files first
     const safeLogo = await ensureServerMediaUrl(itemData.logoUrl, 'logo');
     const safeBanner = await ensureServerMediaUrl(itemData.bannerUrl, 'banner');
     const safeScreenshots = await Promise.all(
-      (itemData.screenshots || []).map((s, idx) => ensureServerMediaUrl(s, `shot_${idx + 1}`))
+      (itemData.screenshots || []).slice(0, 15).map((s, idx) => ensureServerMediaUrl(s, `shot_${idx + 1}`))
     );
 
-    const newItem: ContentItem = normalizeClientItem({
-      ...itemData,
-      logoUrl: safeLogo || itemData.logoUrl,
-      bannerUrl: safeBanner || itemData.bannerUrl,
-      screenshots: safeScreenshots.filter(Boolean),
-      id: `${itemData.type}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      createdAt: new Date().toISOString(),
-      comments: [],
-      likes: 0,
-      likedBy: [],
-    });
+    const itemId = safeId(`${itemData.type}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
+    const payload = {
+      id: itemId,
+      type: itemData.type,
+      status: itemData.status || 'published',
+      title: clampStr(itemData.title, 160, 'Sin título'),
+      developer: clampStr(itemData.developer, 120, 'Bassify Studios'),
+      genre: clampStr(itemData.genre, 80, 'General'),
+      shortDescription: clampStr(itemData.shortDescription, 300, ''),
+      description: clampStr(itemData.description, 8000, 'Descripción'),
+      logoUrl: clampStr(safeLogo || itemData.logoUrl, 2000, ''),
+      bannerUrl: clampStr(safeBanner || itemData.bannerUrl, 2000, ''),
+      screenshots: safeScreenshots.filter(Boolean).slice(0, 15).map(s => clampStr(s, 2000)),
+      downloadUrl: clampStr(itemData.downloadUrl, 2000, '#'),
+      fileSize: clampStr(itemData.fileSize, 60, '100 MB'),
+      version: clampStr(itemData.version, 60, 'v1.0.0'),
+      rating: typeof itemData.rating === 'number' ? Math.min(5, Math.max(0, itemData.rating)) : 5.0,
+      reviewCount: 0,
+      downloadsCount: clampStr(itemData.downloadsCount, 40, '1.000+'),
+      releaseDate: clampStr(itemData.releaseDate, 60, ''),
+      eventDate: clampStr(itemData.eventDate, 60, ''),
+      eventLocation: clampStr(itemData.eventLocation, 200, ''),
+      updateNotes: clampStr(itemData.updateNotes, 1000, ''),
+      isOfficialBassify: itemData.isOfficialBassify !== false,
+      isFeatured: !!itemData.isFeatured,
+      authorUid: firebaseUser.uid,
+      visibility: 'public',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
 
-    let savedItem = newItem;
-
-    // Save to server database with automatic retries on transient errors
     try {
-      const res = await fetchWithRetry('/api/items', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newItem),
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        const errMsg = errData.error || `Error del servidor (${res.status}) al subir el contenido.`;
-        showToast(errMsg);
-        return { success: false, error: errMsg };
+      await setDoc(doc(db, 'items', itemId), payload);
+    } catch (err: any) {
+      try {
+        handleFirestoreError(err, OperationType.CREATE, `items/${itemId}`);
+      } catch (wrappedErr: any) {
+        const msg = 'No se pudo guardar el contenido en Firestore.';
+        showToast(msg);
+        return { success: false, error: wrappedErr?.message || msg };
       }
-      const serverItem = await res.json();
-      savedItem = normalizeClientItem(serverItem);
-    } catch (e: any) {
-      console.error('Error al subir al servidor:', e);
-      const errMsg = 'No se pudo conectar con el servidor para guardar el contenido. Inténtalo de nuevo.';
-      showToast(errMsg);
-      return { success: false, error: errMsg };
     }
 
-    setItems(prev => {
-      if (prev.some(i => i.id === savedItem.id)) {
-        return prev.map(i => (i.id === savedItem.id ? savedItem : i));
-      }
-      return [savedItem, ...prev];
-    });
-
-    // Ensure the user immediately sees the newly uploaded item in the active view
     const targetSectionMap: Record<ItemType, SectionType> = {
       app: 'apps',
       game: 'games',
@@ -1055,36 +1398,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       event: 'events',
     };
     const matchesCurrentSection =
-      (activeSection === 'featured' && !!savedItem.isFeatured) ||
-      (activeSection === 'in_development' && savedItem.status === 'in_development') ||
-      (activeSection === 'updates' && savedItem.status === 'update') ||
-      activeSection === targetSectionMap[savedItem.type];
+      (activeSection === 'featured' && payload.isFeatured) ||
+      (activeSection === 'in_development' && payload.status === 'in_development') ||
+      (activeSection === 'updates' && payload.status === 'update') ||
+      activeSection === targetSectionMap[payload.type];
 
     if (!matchesCurrentSection) {
-      setActiveSection(targetSectionMap[savedItem.type]);
+      setActiveSection(targetSectionMap[payload.type]);
     }
     setSelectedGenre('all');
     setSearchQuery('');
 
-    showToast(`"${savedItem.title}" publicado y sincronizado para todos los usuarios.`);
+    showToast(`"${payload.title}" publicado y guardado en Firebase.`);
     setIsUploadModalOpen(false);
 
-    // Auto post an announcement message in Discord & persist to server
-    const announceMsg: ChatMessage = {
-      id: `m-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
+    // Auto post announcement in Firestore chat
+    const msgId = safeId(`m_${Date.now()}_${Math.random().toString(36).substring(2, 5)}`);
+    setDoc(doc(db, 'chatMessages', msgId), {
+      id: msgId,
       channelId: 'anuncios',
-      authorEmail: ADMIN_EMAIL,
-      authorName: 'Bassify Admin',
-      authorAvatar: currentUser.avatar,
+      authorUid: firebaseUser.uid,
+      authorName: clampStr(currentUser.name || 'Bassify Admin', 80),
+      authorAvatar: clampStr(currentUser.avatar, 2000),
       isAdmin: true,
-      content: `🚀 Nuevo contenido en Bassify Hub: [${savedItem.title}] (${savedItem.genre}). ¡Ya disponible!`,
+      content: clampStr(`🚀 Nuevo contenido en Bassify Hub: [${payload.title}] (${payload.genre}). ¡Ya disponible!`, 1500),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
-    setChatMessages(prev => (prev.some(m => m.id === announceMsg.id) ? prev : [...prev, announceMsg]));
-    fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(announceMsg),
+      visibility: 'public',
+      createdAt: serverTimestamp(),
     }).catch(() => {});
 
     return { success: true };
@@ -1094,100 +1434,88 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     id: string,
     updated: Partial<ContentItem>
   ): Promise<{ success: boolean; error?: string }> => {
-    if (!isAdmin) {
+    if (!isAdmin || !firebaseUser) {
       const err = 'Acceso denegado: Solo el administrador puede editar contenido.';
       showToast(err);
       return { success: false, error: err };
     }
 
-    const cleanUpdated: Partial<ContentItem> = { ...updated };
-    if (cleanUpdated.logoUrl) {
-      cleanUpdated.logoUrl = await ensureServerMediaUrl(cleanUpdated.logoUrl, 'logo');
+    const updatePayload: Record<string, any> = {
+      updatedAt: serverTimestamp(),
+    };
+
+    if (updated.type !== undefined) updatePayload.type = updated.type;
+    if (updated.status !== undefined) updatePayload.status = updated.status;
+    if (updated.title !== undefined) updatePayload.title = clampStr(updated.title, 160, 'Sin título');
+    if (updated.developer !== undefined) updatePayload.developer = clampStr(updated.developer, 120, 'Bassify Studios');
+    if (updated.genre !== undefined) updatePayload.genre = clampStr(updated.genre, 80, 'General');
+    if (updated.shortDescription !== undefined) updatePayload.shortDescription = clampStr(updated.shortDescription, 300, '');
+    if (updated.description !== undefined) updatePayload.description = clampStr(updated.description, 8000, '');
+    if (updated.logoUrl !== undefined) {
+      const safeLogo = await ensureServerMediaUrl(updated.logoUrl, 'logo');
+      updatePayload.logoUrl = clampStr(safeLogo || updated.logoUrl, 2000, '');
     }
-    if (cleanUpdated.bannerUrl) {
-      cleanUpdated.bannerUrl = await ensureServerMediaUrl(cleanUpdated.bannerUrl, 'banner');
+    if (updated.bannerUrl !== undefined) {
+      const safeBanner = await ensureServerMediaUrl(updated.bannerUrl, 'banner');
+      updatePayload.bannerUrl = clampStr(safeBanner || updated.bannerUrl, 2000, '');
     }
-    if (Array.isArray(cleanUpdated.screenshots)) {
-      cleanUpdated.screenshots = await Promise.all(
-        cleanUpdated.screenshots.map((s, idx) => ensureServerMediaUrl(s, `shot_${idx + 1}`))
+    if (Array.isArray(updated.screenshots)) {
+      const safeShots = await Promise.all(
+        updated.screenshots.slice(0, 15).map((s, idx) => ensureServerMediaUrl(s, `shot_${idx + 1}`))
       );
+      updatePayload.screenshots = safeShots.filter(Boolean).slice(0, 15).map(s => clampStr(s, 2000));
     }
+    if (updated.downloadUrl !== undefined) updatePayload.downloadUrl = clampStr(updated.downloadUrl, 2000, '#');
+    if (updated.fileSize !== undefined) updatePayload.fileSize = clampStr(updated.fileSize, 60, '');
+    if (updated.version !== undefined) updatePayload.version = clampStr(updated.version, 60, '');
+    if (updated.releaseDate !== undefined) updatePayload.releaseDate = clampStr(updated.releaseDate, 60, '');
+    if (updated.eventDate !== undefined) updatePayload.eventDate = clampStr(updated.eventDate, 60, '');
+    if (updated.eventLocation !== undefined) updatePayload.eventLocation = clampStr(updated.eventLocation, 200, '');
+    if (updated.updateNotes !== undefined) updatePayload.updateNotes = clampStr(updated.updateNotes, 1000, '');
+    if (updated.isOfficialBassify !== undefined) updatePayload.isOfficialBassify = !!updated.isOfficialBassify;
+    if (updated.isFeatured !== undefined) updatePayload.isFeatured = !!updated.isFeatured;
 
     try {
-      const res = await fetchWithRetry(`/api/items/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cleanUpdated),
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        const errMsg = errData.error || `Error del servidor (${res.status}) al actualizar el contenido.`;
-        showToast(errMsg);
-        return { success: false, error: errMsg };
+      await updateDoc(doc(db, 'items', id), updatePayload);
+    } catch (err: any) {
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `items/${id}`);
+      } catch (wrappedErr: any) {
+        const msg = 'No se pudieron guardar los cambios en Firestore.';
+        showToast(msg);
+        return { success: false, error: wrappedErr?.message || msg };
       }
-      const serverItem = normalizeClientItem(await res.json());
-      setItems(prev => prev.map(item => (item.id === id ? serverItem : item)));
-      if (selectedItem && selectedItem.id === id) {
-        setSelectedItem(serverItem);
-      }
-    } catch (e) {
-      console.error('Error al actualizar en servidor:', e);
-      const errMsg = 'No se pudo conectar con el servidor para guardar los cambios.';
-      showToast(errMsg);
-      return { success: false, error: errMsg };
     }
 
-    showToast('Contenido guardado y actualizado para todos.');
+    showToast('Contenido actualizado en Firebase.');
     setEditingItem(null);
     return { success: true };
   };
 
-  // Dedicated Quick Game Link Update (Admin)
   const updateGameLink = async (id: string, newLink: string) => {
     if (!isAdmin) {
       showToast('Acceso denegado: Solo el administrador oficial puede cambiar links.');
       return;
     }
-    const cleanLink = newLink.trim();
-    await updateItem(id, { downloadUrl: cleanLink });
+    await updateItem(id, { downloadUrl: newLink.trim() });
     showToast('¡Enlace del juego actualizado con éxito!');
     setLinkEditingItem(null);
   };
 
   const toggleFeatured = async (id: string) => {
     if (!isAdmin) {
-      showToast('Acceso denegado: Solo grupobassify@gmail.com puede gestionar destacados.');
+      showToast('Acceso denegado: Solo el administrador puede gestionar destacados.');
       return;
     }
-
-    let targetFeatured = false;
-    setItems(prev =>
-      prev.map(item => {
-        if (item.id !== id) return item;
-        const newFeatured = !item.isFeatured;
-        targetFeatured = newFeatured;
-        showToast(
-          newFeatured
-            ? `"${item.title}" marcado como Destacado por el Admin.`
-            : `"${item.title}" retirado de Destacados.`
-        );
-        return { ...item, isFeatured: newFeatured };
-      })
+    const target = items.find(i => i.id === id);
+    if (!target) return;
+    const nextVal = !target.isFeatured;
+    await updateItem(id, { isFeatured: nextVal });
+    showToast(
+      nextVal
+        ? `"${target.title}" marcado como Destacado.`
+        : `"${target.title}" retirado de Destacados.`
     );
-
-    if (selectedItem && selectedItem.id === id) {
-      setSelectedItem(prev => (prev ? { ...prev, isFeatured: !prev.isFeatured } : null));
-    }
-
-    try {
-      await fetch(`/api/items/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isFeatured: targetFeatured }),
-      });
-    } catch {
-      // offline
-    }
   };
 
   const deleteItem = async (id: string) => {
@@ -1195,260 +1523,145 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('Acceso denegado: Solo el administrador puede eliminar contenido.');
       return;
     }
-
-    setItems(prev => prev.filter(item => item.id !== id));
-    if (selectedItem && selectedItem.id === id) {
-      setSelectedItem(null);
-    }
-
     try {
-      await fetch(`/api/items/${id}`, { method: 'DELETE' });
-    } catch {
-      // offline
+      await deleteDoc(doc(db, 'items', id));
+      if (selectedItemId === id) setSelectedItemId(null);
+      showToast('Contenido eliminado de Firebase.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `items/${id}`);
     }
-
-    showToast('Contenido eliminado de la base de datos.');
   };
 
   const toggleLikeItem = async (id: string) => {
-    setItems(prev =>
-      prev.map(item => {
-        if (item.id !== id) return item;
-        const likedBy = item.likedBy || [];
-        const hasLiked = likedBy.includes(currentUser.email);
-        const newLikedBy = hasLiked
-          ? likedBy.filter(e => e !== currentUser.email)
-          : [...likedBy, currentUser.email];
-        return {
-          ...item,
-          likes: hasLiked ? Math.max(0, item.likes - 1) : item.likes + 1,
-          likedBy: newLikedBy,
-        };
-      })
-    );
-
-    if (selectedItem && selectedItem.id === id) {
-      const likedBy = selectedItem.likedBy || [];
-      const hasLiked = likedBy.includes(currentUser.email);
-      setSelectedItem(prev =>
-        prev
-          ? {
-              ...prev,
-              likes: hasLiked ? Math.max(0, prev.likes - 1) : prev.likes + 1,
-              likedBy: hasLiked
-                ? likedBy.filter(e => e !== currentUser.email)
-                : [...likedBy, currentUser.email],
-            }
-          : null
-      );
-    }
+    if (!requireVerifiedAuth('dar Me Gusta')) return;
+    const uid = firebaseUser!.uid;
+    const likeId = `${id}_${uid}`;
+    const alreadyLiked = rawItemLikes.some(l => l.id === likeId);
 
     try {
-      await fetch(`/api/items/${id}/like`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userEmail: currentUser.email }),
-      });
-    } catch {
-      // offline
+      if (alreadyLiked) {
+        await deleteDoc(doc(db, 'itemLikes', likeId));
+      } else {
+        await setDoc(doc(db, 'itemLikes', likeId), {
+          id: likeId,
+          uid,
+          itemId: id,
+          visibility: 'public',
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        alreadyLiked ? OperationType.DELETE : OperationType.CREATE,
+        `itemLikes/${likeId}`
+      );
     }
   };
 
-  // ADD COMMENT WITH AUTOMATIC "####" CENSORSHIP & BLOCKING OF OFFENSIVE LANGUAGE
   const addComment = async (itemId: string, content: string, rating: number = 5) => {
     if (!content.trim()) return;
+    if (!requireVerifiedAuth('publicar reseñas')) return;
 
-    // Check and censor profanity
     const modResult = censorProfanity(content.trim(), moderationSettings.customBadWords);
-
-    // If block mode enabled and offensive words found, reject comment
     if (modResult.hasProfanity && moderationSettings.blockOffensiveSubmission) {
       showToast('⚠️ Tu comentario contiene palabras ofensivas y fue bloqueado.');
       return;
     }
 
-    const finalContent = modResult.censoredText;
-
-    const newComment: CommentItem = {
-      id: `comment-${Date.now()}`,
-      authorEmail: currentUser.email,
-      authorName: currentUser.name,
-      authorAvatar: currentUser.avatar,
-      rating,
-      content: finalContent,
-      timestamp: 'Justo ahora',
-      likes: 0,
-      likedBy: [],
-    };
-
-    setItems(prev =>
-      prev.map(item => {
-        if (item.id !== itemId) return item;
-        const newComments = [newComment, ...item.comments];
-        const newRating = Number(
-          (
-            (item.rating * item.reviewCount + rating) /
-            (item.reviewCount + 1)
-          ).toFixed(1)
-        );
-        return {
-          ...item,
-          comments: newComments,
-          reviewCount: item.reviewCount + 1,
-          rating: newRating,
-        };
-      })
-    );
-
-    if (selectedItem && selectedItem.id === itemId) {
-      setSelectedItem(prev =>
-        prev
-          ? {
-              ...prev,
-              comments: [newComment, ...prev.comments],
-              reviewCount: prev.reviewCount + 1,
-            }
-          : null
-      );
-    }
-
-    // Persist to server database
+    const commentId = safeId(`comment_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
     try {
-      await fetch(`/api/items/${itemId}/comments`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newComment),
+      await setDoc(doc(db, 'itemComments', commentId), {
+        id: commentId,
+        itemId,
+        authorUid: firebaseUser!.uid,
+        authorName: clampStr(currentUser.name, 80, 'Usuario'),
+        authorAvatar: clampStr(currentUser.avatar, 2000, ''),
+        authorIsAdmin: isAdmin,
+        rating: Math.min(5, Math.max(1, Math.round(rating))),
+        content: clampStr(modResult.censoredText, 1500),
+        timestamp: 'Justo ahora',
+        visibility: 'public',
+        createdAt: serverTimestamp(),
       });
-    } catch {
-      // offline
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `itemComments/${commentId}`);
     }
 
     if (modResult.hasProfanity) {
-      showToast('Comentario guardado (se censuraron palabras ofensivas con ####).');
+      showToast('Comentario guardado en Firebase (censurado con ####).');
     } else {
-      showToast('Tu reseña ha sido guardada en la base de datos.');
+      showToast('Tu reseña ha sido guardada en Firebase.');
     }
   };
 
-  // DELETE COMMENT (Admin or Author can remove)
   const deleteComment = async (itemId: string, commentId: string) => {
-    setItems(prev =>
-      prev.map(item => {
-        if (item.id !== itemId) return item;
-        const remaining = item.comments.filter(c => c.id !== commentId);
-        return {
-          ...item,
-          comments: remaining,
-          reviewCount: remaining.length,
-        };
-      })
-    );
-
-    if (selectedItem && selectedItem.id === itemId) {
-      setSelectedItem(prev =>
-        prev
-          ? {
-              ...prev,
-              comments: prev.comments.filter(c => c.id !== commentId),
-              reviewCount: Math.max(0, prev.reviewCount - 1),
-            }
-          : null
-      );
-    }
-
+    if (!requireVerifiedAuth('eliminar comentarios')) return;
     try {
-      await fetch(`/api/items/${itemId}/comments/${commentId}`, { method: 'DELETE' });
-    } catch {
-      // offline
+      await deleteDoc(doc(db, 'itemComments', commentId));
+      showToast(`Comentario eliminado de Firebase (${itemId}).`);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `itemComments/${commentId}`);
     }
-
-    showToast('Comentario eliminado de la base de datos.');
   };
 
   const likeComment = async (itemId: string, commentId: string) => {
-    setItems(prev =>
-      prev.map(item => {
-        if (item.id !== itemId) return item;
-        const updatedComments = (item.comments || []).map(c => {
-          if (c.id !== commentId) return c;
-          const likedBy = c.likedBy || [];
-          const hasLiked = likedBy.includes(currentUser.email);
-          return {
-            ...c,
-            likes: hasLiked ? Math.max(0, c.likes - 1) : c.likes + 1,
-            likedBy: hasLiked
-              ? likedBy.filter(e => e !== currentUser.email)
-              : [...likedBy, currentUser.email],
-          };
-        });
-        return { ...item, comments: updatedComments };
-      })
-    );
-
-    if (selectedItem && selectedItem.id === itemId) {
-      setSelectedItem(prev => {
-        if (!prev) return null;
-        const updatedComments = (prev.comments || []).map(c => {
-          if (c.id !== commentId) return c;
-          const likedBy = c.likedBy || [];
-          const hasLiked = likedBy.includes(currentUser.email);
-          return {
-            ...c,
-            likes: hasLiked ? Math.max(0, c.likes - 1) : c.likes + 1,
-            likedBy: hasLiked
-              ? likedBy.filter(e => e !== currentUser.email)
-              : [...likedBy, currentUser.email],
-          };
-        });
-        return { ...prev, comments: updatedComments };
-      });
-    }
+    if (!requireVerifiedAuth('dar Me Gusta a comentarios')) return;
+    const uid = firebaseUser!.uid;
+    const likeId = `${commentId}_${uid}`;
+    const alreadyLiked = rawCommentLikes.some(l => l.id === likeId);
 
     try {
-      await fetch(`/api/items/${itemId}/comments/${commentId}/like`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userEmail: currentUser.email }),
-      });
-    } catch {
-      // offline
+      if (alreadyLiked) {
+        await deleteDoc(doc(db, 'commentLikes', likeId));
+      } else {
+        await setDoc(doc(db, 'commentLikes', likeId), {
+          id: likeId,
+          uid,
+          itemId,
+          commentId,
+          visibility: 'public',
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        alreadyLiked ? OperationType.DELETE : OperationType.CREATE,
+        `commentLikes/${likeId}`
+      );
     }
   };
 
-  // SEND CHAT MESSAGE WITH AUTOMATIC "####" CENSORSHIP
+  // ==========================================
+  // 9. CHAT MESSAGES (FIRESTORE)
+  // ==========================================
   const sendMessage = async (channelId: string, content: string) => {
     if (!content.trim()) return;
+    if (!requireVerifiedAuth('enviar mensajes al chat')) return;
 
     const modResult = censorProfanity(content.trim(), moderationSettings.customBadWords);
-
     if (modResult.hasProfanity && moderationSettings.blockOffensiveSubmission) {
       showToast('⚠️ Mensaje bloqueado por contener términos ofensivos.');
       return;
     }
 
-    const finalContent = modResult.censoredText;
-
-    const newMsg: ChatMessage = {
-      id: `msg-${Date.now()}`,
-      channelId,
-      authorEmail: currentUser.email,
-      authorName: currentUser.name,
-      authorAvatar: currentUser.avatar,
-      isAdmin,
-      content: finalContent,
-      timestamp: 'Hoy a las ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
-
-    setChatMessages(prev => [...prev, newMsg]);
-
+    const msgId = safeId(`msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
     try {
-      await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newMsg),
+      await setDoc(doc(db, 'chatMessages', msgId), {
+        id: msgId,
+        channelId: safeId(channelId, 'general'),
+        authorUid: firebaseUser!.uid,
+        authorName: clampStr(currentUser.name, 80, 'Usuario'),
+        authorAvatar: clampStr(currentUser.avatar, 2000, ''),
+        isAdmin,
+        content: clampStr(modResult.censoredText, 1500),
+        timestamp: 'Hoy a las ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        visibility: 'public',
+        createdAt: serverTimestamp(),
       });
-    } catch {
-      // offline
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `chatMessages/${msgId}`);
     }
 
     if (modResult.hasProfanity) {
@@ -1456,117 +1669,121 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // SUBMIT REPORT (DENUNCIA)
+  // ==========================================
+  // 10. REPORTS & MODERATION (FIRESTORE)
+  // ==========================================
   const submitReport = async (reportData: Omit<ReportItem, 'id' | 'createdAt' | 'status'>) => {
-    const newReport: ReportItem = {
-      ...reportData,
-      id: `rep-${Date.now()}`,
-      status: 'pending',
-      createdAt: new Date().toISOString(),
-    };
-
-    setReports(prev => [newReport, ...prev]);
+    if (!requireVerifiedAuth('enviar denuncias')) return;
+    const reportId = safeId(`rep_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
 
     try {
-      await fetch('/api/reports', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newReport),
+      await setDoc(doc(db, 'reports', reportId), {
+        id: reportId,
+        targetType: reportData.targetType,
+        targetId: safeId(reportData.targetId),
+        targetTitle: clampStr(reportData.targetTitle || '', 200, ''),
+        reportedContent: clampStr(reportData.reportedContent, 1500, 'Contenido'),
+        reportedByUid: firebaseUser!.uid,
+        reportedByName: clampStr(currentUser.name, 80, 'Usuario'),
+        reason: reportData.reason,
+        reasonText: clampStr(reportData.reasonText, 200, 'Reporte'),
+        details: clampStr(reportData.details || '', 1000, ''),
+        status: 'pending',
+        actionTakenNotes: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
-    } catch {
-      // offline
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `reports/${reportId}`);
     }
 
-    showToast('¡Denuncia enviada! Gracias por ayudar a mantener Bassify Hub seguro.');
+    showToast('¡Denuncia enviada a Firebase! Gracias por mantener Bassify Hub seguro.');
   };
 
-  // RESOLVE REPORT (ADMIN ACTION)
   const resolveReport = async (id: string, status: 'dismissed' | 'action_taken', notes?: string) => {
     if (!isAdmin) {
       showToast('Solo el administrador puede gestionar denuncias.');
       return;
     }
-
-    setReports(prev =>
-      prev.map(r => (r.id === id ? { ...r, status, actionTakenNotes: notes } : r))
-    );
-
     try {
-      await fetch(`/api/reports/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, actionTakenNotes: notes }),
+      await updateDoc(doc(db, 'reports', id), {
+        status,
+        actionTakenNotes: clampStr(notes || '', 1000, ''),
+        updatedAt: serverTimestamp(),
       });
-    } catch {
-      // offline
+      showToast(status === 'action_taken' ? 'Medida aplicada a la denuncia.' : 'Denuncia desestimada.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `reports/${id}`);
     }
-
-    showToast(status === 'action_taken' ? 'Medida aplicada a la denuncia.' : 'Denuncia desestimada.');
   };
 
-  // UPDATE MODERATION SETTINGS
   const updateModerationSettings = async (newSettings: Partial<ModerationSettings>) => {
+    if (!isAdmin) {
+      showToast('Solo el administrador puede cambiar los ajustes de moderación.');
+      return;
+    }
     const merged = { ...moderationSettings, ...newSettings };
     setModerationSettings(merged);
-    showToast('Ajustes de moderación y filtro actualizados.');
     try {
-      await fetch('/api/moderation', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(merged),
+      await setDoc(doc(db, 'settings', 'moderation'), {
+        autoCensorProfanity: !!merged.autoCensorProfanity,
+        blockOffensiveSubmission: !!merged.blockOffensiveSubmission,
+        customBadWords: (merged.customBadWords || []).slice(0, 200).map(w => clampStr(w, 60)),
+        visibility: 'public',
+        updatedAt: serverTimestamp(),
       });
-    } catch {
-      // offline
+      showToast('Ajustes de moderación guardados en Firebase.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'settings/moderation');
     }
   };
 
   // ==========================================
-  // MUSIC & ALBUM ACTIONS (SPOTIFY STYLE)
+  // 11. MUSIC & ALBUMS (FIRESTORE)
   // ==========================================
-
   const addAlbum = async (
     albumData: Omit<MusicAlbum, 'id' | 'createdAt' | 'songsCount' | 'totalDuration'>
   ): Promise<{ success: boolean; error?: string }> => {
-    if (!isAdmin) {
-      const err = 'Acceso denegado: Solo el administrador puede crear álbumes.';
+    if (!isAdmin || !firebaseUser) {
+      const err = 'Acceso denegado: Solo el administrador verificado puede crear álbumes.';
       showToast(err);
       return { success: false, error: err };
     }
+
     const safeCoverUrl = await ensureServerMediaUrl(albumData.coverUrl, 'album_cover');
-    const newAlbum: MusicAlbum = {
-      ...albumData,
-      coverUrl: safeCoverUrl || albumData.coverUrl,
-      id: 'album_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+    const albumId = safeId(`album_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
+
+    const payload = {
+      id: albumId,
+      title: clampStr(albumData.title, 160, 'Nuevo Álbum'),
+      artist: clampStr(albumData.artist, 120, 'Bassify Sound Studio'),
+      description: clampStr(albumData.description, 2000, ''),
+      coverUrl: clampStr(safeCoverUrl || albumData.coverUrl, 2000, '/assets/images/ps_app_soundwave_studio_1792032421478.jpg'),
+      genre: clampStr(albumData.genre, 80, 'Varios'),
+      releaseYear: clampStr(albumData.releaseYear, 20, '2026'),
       songsCount: 0,
       totalDuration: 0,
-      createdAt: new Date().toISOString(),
-      authorEmail: currentUser.email,
+      authorUid: firebaseUser.uid,
+      isOfficial: albumData.isOfficial !== false,
+      visibility: 'public',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     };
 
-    let savedAlbum = newAlbum;
     try {
-      const res = await fetchWithRetry('/api/albums', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newAlbum),
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        const errMsg = errData.error || `No se pudo guardar el álbum en el servidor (${res.status}).`;
-        showToast(errMsg);
-        return { success: false, error: errMsg };
+      await setDoc(doc(db, 'albums', albumId), payload);
+    } catch (err: any) {
+      try {
+        handleFirestoreError(err, OperationType.CREATE, `albums/${albumId}`);
+      } catch (wrappedErr: any) {
+        const msg = 'No se pudo guardar el álbum en Firebase.';
+        showToast(msg);
+        return { success: false, error: wrappedErr?.message || msg };
       }
-      savedAlbum = await res.json();
-    } catch (e) {
-      console.error('Error al crear álbum en servidor:', e);
-      const errMsg = 'No se pudo conectar con el servidor para guardar el álbum.';
-      showToast(errMsg);
-      return { success: false, error: errMsg };
     }
 
-    setAlbums(prev => (prev.some(a => a.id === savedAlbum.id) ? prev : [savedAlbum, ...prev]));
     setIsCreateAlbumModalOpen(false);
-    showToast(`Álbum "${savedAlbum.title}" creado y visible para todos.`);
+    showToast(`Álbum "${payload.title}" guardado en Firebase.`);
     return { success: true };
   };
 
@@ -1575,18 +1792,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('Acceso denegado: Solo el administrador puede editar álbumes.');
       return;
     }
-    setAlbums(prev => prev.map(a => a.id === id ? { ...a, ...updated } : a));
-    if (activeAlbumDetail && activeAlbumDetail.id === id) {
-      setActiveAlbumDetail(prev => prev ? { ...prev, ...updated } : null);
+    const payload: Record<string, any> = { updatedAt: serverTimestamp() };
+    if (updated.title !== undefined) payload.title = clampStr(updated.title, 160);
+    if (updated.artist !== undefined) payload.artist = clampStr(updated.artist, 120);
+    if (updated.description !== undefined) payload.description = clampStr(updated.description, 2000);
+    if (updated.coverUrl !== undefined) {
+      const safeCover = await ensureServerMediaUrl(updated.coverUrl, 'album_cover');
+      payload.coverUrl = clampStr(safeCover || updated.coverUrl, 2000);
     }
-    showToast('Álbum actualizado correctamente.');
+    if (updated.genre !== undefined) payload.genre = clampStr(updated.genre, 80);
+    if (updated.releaseYear !== undefined) payload.releaseYear = clampStr(updated.releaseYear, 20);
+    if (updated.songsCount !== undefined) payload.songsCount = updated.songsCount;
+    if (updated.totalDuration !== undefined) payload.totalDuration = updated.totalDuration;
+    if (updated.isOfficial !== undefined) payload.isOfficial = !!updated.isOfficial;
+
     try {
-      await fetchWithRetry(`/api/albums/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updated),
-      });
-    } catch {}
+      await updateDoc(doc(db, 'albums', id), payload);
+      showToast('Álbum actualizado en Firebase.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `albums/${id}`);
+    }
   };
 
   const deleteAlbum = async (id: string) => {
@@ -1594,98 +1819,99 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('Acceso denegado: Solo el administrador puede eliminar álbumes.');
       return;
     }
-    setAlbums(prev => prev.filter(a => a.id !== id));
-    setSongs(prev => prev.filter(s => s.albumId !== id));
-    if (activeAlbumDetail && activeAlbumDetail.id === id) {
-      setActiveAlbumDetail(null);
-    }
-    showToast('Álbum y sus canciones eliminados.');
     try {
-      await fetch(`/api/albums/${id}`, { method: 'DELETE' });
-    } catch {}
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'albums', id));
+      for (const s of rawSongs.filter(song => song.albumId === id)) {
+        batch.delete(doc(db, 'songs', s.id));
+      }
+      await batch.commit();
+      if (activeAlbumId === id) setActiveAlbumId(null);
+      showToast('Álbum y sus canciones eliminados de Firebase.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `albums/${id}`);
+    }
   };
 
   const addSong = async (
     songData: Omit<MusicSong, 'id' | 'createdAt' | 'likes' | 'likedBy'>
   ): Promise<{ success: boolean; error?: string }> => {
-    if (!isAdmin) {
-      const err = 'Acceso denegado: Solo el administrador puede subir canciones.';
+    if (!isAdmin || !firebaseUser) {
+      const err = 'Acceso denegado: Solo el administrador verificado puede subir canciones.';
       showToast(err);
       return { success: false, error: err };
     }
+
     const targetAlbum = albums.find(a => a.id === songData.albumId);
-    const duration = songData.duration || 182;
+    const duration = Math.min(7200, Math.max(1, Math.round(songData.duration || 182)));
     const mins = Math.floor(duration / 60);
     const secs = Math.floor(duration % 60);
     const durationFormatted = `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 
     const safeCover = await ensureServerMediaUrl(songData.coverUrl, 'song_cover');
     const safeAudio = await ensureServerMediaUrl(songData.audioUrl, 'song_audio');
+    const songId = safeId(`song_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`);
 
-    const newSong: MusicSong = {
-      ...songData,
-      coverUrl: safeCover || songData.coverUrl,
-      audioUrl: safeAudio || songData.audioUrl,
-      id: 'song_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-      albumTitle: targetAlbum ? targetAlbum.title : 'Sencillo / Colección',
-      duration,
-      durationFormatted,
-      createdAt: new Date().toISOString(),
-      likes: 0,
-      likedBy: [],
-    };
-
-    let savedSong = newSong;
     try {
-      const res = await fetchWithRetry('/api/songs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newSong),
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        const errMsg = errData.error || `No se pudo subir la canción al servidor (${res.status}).`;
-        showToast(errMsg);
-        return { success: false, error: errMsg };
+      const batch = writeBatch(db);
+      // Ensure parent album exists in Firestore before creating child song (Master Gate check)
+      const albumRef = doc(db, 'albums', songData.albumId);
+      const albumSnap = await getDoc(albumRef);
+      if (!albumSnap.exists() && targetAlbum) {
+        batch.set(albumRef, {
+          id: targetAlbum.id,
+          title: clampStr(targetAlbum.title, 160),
+          artist: clampStr(targetAlbum.artist, 120),
+          description: clampStr(targetAlbum.description, 2000),
+          coverUrl: clampStr(targetAlbum.coverUrl, 2000),
+          genre: clampStr(targetAlbum.genre, 80),
+          releaseYear: clampStr(targetAlbum.releaseYear, 20),
+          songsCount: 1,
+          totalDuration: duration,
+          authorUid: firebaseUser.uid,
+          isOfficial: true,
+          visibility: 'public',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else if (albumSnap.exists()) {
+        const prevData = albumSnap.data();
+        batch.update(albumRef, {
+          songsCount: (prevData.songsCount || 0) + 1,
+          totalDuration: (prevData.totalDuration || 0) + duration,
+          updatedAt: serverTimestamp(),
+        });
       }
-      savedSong = await res.json();
-    } catch (e) {
-      console.error('Error al guardar canción en servidor:', e);
-      const errMsg = 'No se pudo conectar con el servidor para subir la canción.';
-      showToast(errMsg);
-      return { success: false, error: errMsg };
-    }
 
-    const alreadyExists = songs.some(s => s.id === savedSong.id);
-    if (!alreadyExists) {
-      setSongs(prev => (prev.some(s => s.id === savedSong.id) ? prev : [savedSong, ...prev]));
-      if (savedSong.albumId) {
-        setAlbums(albPrev =>
-          albPrev.map(a => {
-            if (a.id !== savedSong.albumId) return a;
-            return {
-              ...a,
-              songsCount: (a.songsCount || 0) + 1,
-              totalDuration: (a.totalDuration || 0) + duration,
-            };
-          })
-        );
-        if (activeAlbumDetail && activeAlbumDetail.id === savedSong.albumId) {
-          setActiveAlbumDetail(albPrev =>
-            albPrev
-              ? {
-                  ...albPrev,
-                  songsCount: (albPrev.songsCount || 0) + 1,
-                  totalDuration: (albPrev.totalDuration || 0) + duration,
-                }
-              : null
-          );
-        }
+      batch.set(doc(db, 'songs', songId), {
+        id: songId,
+        title: clampStr(songData.title, 160, 'Sin título'),
+        artist: clampStr(songData.artist, 120, 'Bassify Sound Studio'),
+        albumId: safeId(songData.albumId),
+        albumTitle: clampStr(targetAlbum ? targetAlbum.title : 'Colección', 160),
+        coverUrl: clampStr(safeCover || songData.coverUrl, 2000),
+        audioUrl: clampStr(safeAudio || songData.audioUrl, 2000),
+        duration,
+        durationFormatted,
+        authorUid: firebaseUser.uid,
+        visibility: 'public',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+    } catch (err: any) {
+      try {
+        handleFirestoreError(err, OperationType.CREATE, `songs/${songId}`);
+      } catch (wrappedErr: any) {
+        const msg = 'No se pudo guardar la canción en Firebase.';
+        showToast(msg);
+        return { success: false, error: wrappedErr?.message || msg };
       }
     }
 
     setIsCreateSongModalOpen(false);
-    showToast(`Canción "${savedSong.title}" añadida y visible para todos.`);
+    showToast(`Canción "${songData.title}" guardada en Firebase.`);
     return { success: true };
   };
 
@@ -1694,15 +1920,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('Acceso denegado: Solo el administrador puede editar canciones.');
       return;
     }
-    setSongs(prev => prev.map(s => s.id === id ? { ...s, ...updated } : s));
-    showToast('Canción actualizada.');
+    const payload: Record<string, any> = { updatedAt: serverTimestamp() };
+    if (updated.title !== undefined) payload.title = clampStr(updated.title, 160);
+    if (updated.artist !== undefined) payload.artist = clampStr(updated.artist, 120);
+    if (updated.albumId !== undefined) payload.albumId = safeId(updated.albumId);
+    if (updated.albumTitle !== undefined) payload.albumTitle = clampStr(updated.albumTitle, 160);
+    if (updated.coverUrl !== undefined) payload.coverUrl = clampStr(updated.coverUrl, 2000);
+    if (updated.audioUrl !== undefined) payload.audioUrl = clampStr(updated.audioUrl, 2000);
+    if (updated.duration !== undefined) payload.duration = updated.duration;
+    if (updated.durationFormatted !== undefined) payload.durationFormatted = clampStr(updated.durationFormatted, 20);
+
     try {
-      await fetch(`/api/songs/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updated),
-      });
-    } catch {}
+      await updateDoc(doc(db, 'songs', id), payload);
+      showToast('Canción actualizada en Firebase.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `songs/${id}`);
+    }
   };
 
   const deleteSong = async (id: string) => {
@@ -1710,47 +1943,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('Acceso denegado: Solo el administrador puede eliminar canciones.');
       return;
     }
-    const songToDelete = songs.find(s => s.id === id);
-    setSongs(prev => prev.filter(s => s.id !== id));
-
-    if (songToDelete && songToDelete.albumId) {
-      setAlbums(prev => prev.map(a => {
-        if (a.id !== songToDelete.albumId) return a;
-        return {
-          ...a,
-          songsCount: Math.max(0, (a.songsCount || 1) - 1),
-          totalDuration: Math.max(0, (a.totalDuration || 180) - (songToDelete.duration || 180)),
-        };
-      }));
-    }
-
-    showToast('Canción eliminada del álbum.');
+    const target = songs.find(s => s.id === id);
     try {
-      await fetch(`/api/songs/${id}`, { method: 'DELETE' });
-    } catch {}
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'songs', id));
+      if (target?.albumId) {
+        const alb = albums.find(a => a.id === target.albumId);
+        if (alb) {
+          batch.update(doc(db, 'albums', target.albumId), {
+            songsCount: Math.max(0, (alb.songsCount || 1) - 1),
+            totalDuration: Math.max(0, (alb.totalDuration || 180) - (target.duration || 180)),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      await batch.commit();
+      showToast('Canción eliminada de Firebase.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `songs/${id}`);
+    }
   };
 
   const toggleLikeSong = async (id: string) => {
-    const userEmail = currentUser.email;
-    setSongs(prev => prev.map(s => {
-      if (s.id !== id) return s;
-      const likedBy = s.likedBy || [];
-      const hasLiked = likedBy.includes(userEmail);
-      const newLikedBy = hasLiked ? likedBy.filter(e => e !== userEmail) : [...likedBy, userEmail];
-      return {
-        ...s,
-        likes: hasLiked ? Math.max(0, s.likes - 1) : s.likes + 1,
-        likedBy: newLikedBy,
-      };
-    }));
+    if (!requireVerifiedAuth('dar Me Gusta a canciones')) return;
+    const uid = firebaseUser!.uid;
+    const likeId = `${id}_${uid}`;
+    const alreadyLiked = rawSongLikes.some(l => l.id === likeId);
 
     try {
-      await fetch(`/api/songs/${id}/like`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userEmail }),
-      });
-    } catch {}
+      if (alreadyLiked) {
+        await deleteDoc(doc(db, 'songLikes', likeId));
+      } else {
+        await setDoc(doc(db, 'songLikes', likeId), {
+          id: likeId,
+          uid,
+          songId: id,
+          visibility: 'public',
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        alreadyLiked ? OperationType.DELETE : OperationType.CREATE,
+        `songLikes/${likeId}`
+      );
+    }
   };
 
   const setSongAsBackground = (song: MusicSong) => {
@@ -1766,12 +2004,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast(`🎵 "${song.title}" establecida como música de fondo de la app.`);
   };
 
-  // EXPORT FULL DATABASE
+  // ==========================================
+  // 12. EXPORT / IMPORT DATABASE
+  // ==========================================
   const exportDatabase = () => {
     const exportData = {
-      version: '1.0.0',
+      version: '2.0.0-firebase',
       exportedAt: new Date().toISOString(),
       items,
+      albums,
+      songs,
       reports,
       chatMessages,
       moderationSettings,
@@ -1781,7 +2023,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `bassify_hub_database_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `bassify_hub_firebase_backup_${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -1789,34 +2031,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast('Copia de seguridad descargada exitosamente.');
   };
 
-  // IMPORT DATABASE
   const importDatabase = async (jsonData: any): Promise<boolean> => {
+    if (!isAdmin || !firebaseUser) {
+      showToast('Solo el administrador puede importar respaldos a Firebase.');
+      return false;
+    }
     try {
       if (!jsonData || !Array.isArray(jsonData.items)) {
         showToast('El archivo de respaldo no es un formato válido de Bassify Hub.');
         return false;
       }
 
-      setItems(jsonData.items);
-      if (Array.isArray(jsonData.reports)) setReports(jsonData.reports);
-      if (Array.isArray(jsonData.chatMessages)) setChatMessages(jsonData.chatMessages);
-      if (jsonData.moderationSettings) setModerationSettings(jsonData.moderationSettings);
-
-      try {
-        await fetch('/api/db/import', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(jsonData),
+      const batch = writeBatch(db);
+      for (const item of jsonData.items) {
+        const itemId = safeId(item.id || `item_${Date.now()}`);
+        batch.set(doc(db, 'items', itemId), {
+          id: itemId,
+          type: item.type || 'game',
+          status: item.status || 'published',
+          title: clampStr(item.title, 160, 'Sin título'),
+          developer: clampStr(item.developer, 120, 'Bassify Studios'),
+          genre: clampStr(item.genre, 80, 'General'),
+          shortDescription: clampStr(item.shortDescription, 300, ''),
+          description: clampStr(item.description, 8000, 'Contenido'),
+          logoUrl: clampStr(item.logoUrl, 2000, ''),
+          bannerUrl: clampStr(item.bannerUrl, 2000, ''),
+          screenshots: Array.isArray(item.screenshots)
+            ? item.screenshots.slice(0, 15).map((s: string) => clampStr(s, 2000))
+            : [],
+          downloadUrl: clampStr(item.downloadUrl, 2000, '#'),
+          fileSize: clampStr(item.fileSize, 60, '100 MB'),
+          version: clampStr(item.version, 60, 'v1.0.0'),
+          rating: typeof item.rating === 'number' ? Math.min(5, Math.max(0, item.rating)) : 5.0,
+          reviewCount: 0,
+          downloadsCount: clampStr(item.downloadsCount, 40, '1.000+'),
+          releaseDate: clampStr(item.releaseDate, 60, ''),
+          eventDate: clampStr(item.eventDate, 60, ''),
+          eventLocation: clampStr(item.eventLocation, 200, ''),
+          updateNotes: clampStr(item.updateNotes, 1000, ''),
+          isOfficialBassify: item.isOfficialBassify !== false,
+          isFeatured: !!item.isFeatured,
+          authorUid: firebaseUser.uid,
+          visibility: 'public',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         });
-      } catch {
-        // offline
       }
+      await batch.commit();
 
-      showToast(`¡Base de datos restaurada! Se cargaron ${jsonData.items.length} publicaciones.`);
+      showToast(`¡Respaldo importado a Firebase! Se cargaron ${jsonData.items.length} publicaciones.`);
       return true;
-    } catch {
-      showToast('Error al importar la base de datos.');
-      return false;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'items');
     }
   };
 
@@ -1824,7 +2090,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     <AppContext.Provider
       value={{
         currentUser,
+        firebaseUser,
+        authReady,
         isAdmin,
+        isGuest,
         activeSection,
         setActiveSection,
         activeChannel,
@@ -1860,9 +2129,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isBookmarked,
         updateUserProfile,
         clearAllContent,
-        isGuest,
+        loginWithGoogle,
         login,
         register,
+        sendPasswordReset,
+        resendVerificationEmail,
+        changeUserPassword,
         changeAdminPassword,
         resetAdminPassword,
         loginAs,
@@ -1887,7 +2159,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateModerationSettings,
         exportDatabase,
         importDatabase,
-        // Music & Albums
         albums,
         songs,
         activeAlbumDetail,

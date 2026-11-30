@@ -24,6 +24,7 @@ export interface MusicSong {
   likes: number;
   likedBy: string[];
   isLiked?: boolean;
+  authorUid?: string;
 }
 
 export interface MusicAlbum {
@@ -38,6 +39,7 @@ export interface MusicAlbum {
   totalDuration?: number;
   createdAt: string;
   authorEmail: string;
+  authorUid?: string;
   isOfficial?: boolean;
 }
 
@@ -46,9 +48,12 @@ export type ItemStatus = 'published' | 'in_development' | 'update';
 
 export interface CommentItem {
   id: string;
+  itemId?: string;
   authorEmail: string;
+  authorUid?: string;
   authorName: string;
   authorAvatar: string;
+  authorIsAdmin?: boolean;
   rating?: number;
   content: string;
   timestamp: string;
@@ -77,6 +82,7 @@ export interface ContentItem {
   eventDate?: string;
   eventLocation?: string;
   authorEmail: string;
+  authorUid?: string;
   isOfficialBassify?: boolean;
   isFeatured?: boolean; // Contenido destacado seleccionado por el admin
   status: ItemStatus; // 'published' | 'in_development' | 'update'
@@ -88,7 +94,9 @@ export interface ContentItem {
 }
 
 export interface UserProfile {
+  uid?: string;
   email: string;
+  emailVerified?: boolean;
   name: string;
   avatar: string;
   role: 'admin' | 'user';
@@ -119,6 +127,7 @@ export interface ChatMessage {
   id: string;
   channelId: string;
   authorEmail: string;
+  authorUid?: string;
   authorName: string;
   authorAvatar: string;
   isAdmin: boolean;
@@ -150,6 +159,7 @@ export interface ReportItem {
   reportedContent: string;
   authorEmail: string; // Autor del contenido denunciado
   reportedByEmail: string;
+  reportedByUid?: string;
   reportedByName: string;
   reason: ReportReason;
   reasonText: string;
