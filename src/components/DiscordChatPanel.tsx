@@ -102,7 +102,12 @@ export const DiscordChatPanel: React.FC = () => {
           <p className="text-[11px] mt-0.5">{currentChannelObj.description}</p>
         </div>
 
-        {channelMessages.map(msg => (
+        {channelMessages.length === 0 ? (
+          <div className="text-center py-8 px-3 text-[11px] text-slate-500">
+            Aún no hay mensajes en este canal.
+          </div>
+        ) : (
+          channelMessages.map(msg => (
           <div key={msg.id} className="flex items-start gap-2.5 group relative hover:bg-[#0c162e]/50 p-1.5 rounded-xl transition-colors">
             <SafeImage
               src={msg.authorAvatar}
@@ -146,7 +151,8 @@ export const DiscordChatPanel: React.FC = () => {
               </p>
             </div>
           </div>
-        ))}
+          ))
+        )}
         <div ref={messagesEndRef} />
       </div>
 
@@ -154,7 +160,7 @@ export const DiscordChatPanel: React.FC = () => {
       <div className="px-4 py-2 border-t border-[#152445] bg-[#070e1c] flex items-center justify-between text-[11px] text-slate-400 shrink-0">
         <div className="flex items-center gap-1.5">
           <Users className="w-3.5 h-3.5 text-blue-400" />
-          <span>Comunidad activa (5 en línea)</span>
+          <span>Chat comunitario en tiempo real</span>
         </div>
         <span className="text-[10px] text-emerald-400 font-mono">Conectado</span>
       </div>

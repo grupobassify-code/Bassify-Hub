@@ -728,17 +728,17 @@ export const UserProfileModal: React.FC = () => {
                 <div className="pt-2">
                   <div className="p-3.5 rounded-xl bg-red-950/20 border border-red-900/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <p className="text-xs font-bold text-red-300">Vaciar Catálogo de Contenidos</p>
+                      <p className="text-xs font-bold text-red-300">Vaciar Toda la Plataforma</p>
                       <p className="text-[10px] text-slate-400 mt-0.5">
-                        Elimina todos los contenidos registrados para comenzar una carga desde cero.
+                        Elimina todos los contenidos, música y mensajes registrados para dejar la app en blanco.
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => {
                         requestConfirm({
-                          title: 'Vaciar todo el catálogo',
-                          message: 'Se eliminarán permanentemente todas las publicaciones, reseñas y me gusta en Firebase. Esta acción no se puede deshacer.',
+                          title: 'Vaciar toda la plataforma',
+                          message: 'Se eliminarán permanentemente todas las publicaciones, álbumes, canciones, reseñas, me gusta y mensajes del chat en Firebase. Esta acción no se puede deshacer.',
                           confirmLabel: 'Vaciar todo',
                           onConfirm: () => clearAllContent(),
                         });

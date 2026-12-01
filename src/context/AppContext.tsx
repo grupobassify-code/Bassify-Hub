@@ -57,8 +57,6 @@ import {
   INITIAL_CONTENT,
   CHANNELS,
   INITIAL_CHAT_MESSAGES,
-  INITIAL_ALBUMS,
-  INITIAL_SONGS,
 } from '../data/initialData';
 import { DEFAULT_ADMIN_AVATAR, DEFAULT_GUEST_AVATAR } from '../utils/avatars';
 import { censorProfanity } from '../utils/moderation';
@@ -241,7 +239,19 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 
 const STORAGE_KEY_PENDING_REG = 'bassify_pending_reg_v1_';
 const STORAGE_KEY_ADMIN_VERIFIED = 'bassify_admin_verified_v6';
-const STORAGE_KEY_MUSIC_SEEDED = 'bassify_music_seeded_v2';
+const STORAGE_KEY_DEMO_CLEANED = 'bassify_demo_cleaned_v1';
+
+const LEGACY_DEMO_ALBUM_IDS = new Set([
+  'album_bassify_ost',
+  'album_neon_speed',
+  'album_odyssey_ambient',
+]);
+const LEGACY_DEMO_SONG_IDS = new Set([
+  'song_the_calculated_fall',
+  'song_neon_drift',
+  'song_stellar_echoes',
+]);
+const LEGACY_DEMO_CHAT_IDS = new Set(['m1', 'm2']);
 
 // Sanitize & clamp string helpers aligned strictly with firebase-blueprint.json & firestore.rules
 const clampStr = (val: unknown, maxLen: number, fallback = ''): string => {
@@ -747,7 +757,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       chatQuery,
       snapshot => {
         if (snapshot.empty) {
-          setChatMessages(INITIAL_CHAT_MESSAGES);
+          setChatMessages([]);
           return;
         }
         const msgs = snapshot.docs.map(d => {
@@ -851,82 +861,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [authReady, firebaseUser, isAdmin, currentUser.email]);
 
   // ==========================================
-  // 4. SEED DEFAULT MUSIC CATALOG WHEN ADMIN CONNECTS
+  // 4. ONE-TIME CLEANUP OF LEGACY DEMO RECORDS WHEN ADMIN CONNECTS
   // ==========================================
-  const seededDefaultMusicRef = useRef(false);
+  const cleanedLegacyDemoRef = useRef(false);
   useEffect(() => {
     if (!isAdmin || !firebaseUser?.emailVerified || !albumsLoadedFromDb || !songsLoadedFromDb) return;
-    if (seededDefaultMusicRef.current) return;
+    if (cleanedLegacyDemoRef.current) return;
 
     try {
-      if (localStorage.getItem(STORAGE_KEY_MUSIC_SEEDED) === 'true') {
-        seededDefaultMusicRef.current = true;
+      if (localStorage.getItem(STORAGE_KEY_DEMO_CLEANED) === 'true') {
+        cleanedLegacyDemoRef.current = true;
         return;
       }
     } catch {
       // ignore storage errors
     }
 
-    const seedMusicIfNeeded = async () => {
+    const cleanupLegacyDemoDocs = async () => {
+      cleanedLegacyDemoRef.current = true;
       try {
-        const albSnap = await getDocs(query(collection(db, 'albums'), where('visibility', '==', 'public')));
+        const refsToDelete = [
+          ...rawAlbums
+            .filter(a => LEGACY_DEMO_ALBUM_IDS.has(a.id))
+            .map(a => doc(db, 'albums', a.id)),
+          ...rawSongs
+            .filter(s => LEGACY_DEMO_SONG_IDS.has(s.id))
+            .map(s => doc(db, 'songs', s.id)),
+          ...rawSongLikes
+            .filter(sl => LEGACY_DEMO_SONG_IDS.has(sl.targetId))
+            .map(sl => doc(db, 'songLikes', sl.id)),
+          ...chatMessages
+            .filter(m => LEGACY_DEMO_CHAT_IDS.has(m.id))
+            .map(m => doc(db, 'chatMessages', m.id)),
+        ];
+
+        if (refsToDelete.length > 0) {
+          await commitBatchedDeletes(refsToDelete);
+        }
+
         try {
-          localStorage.setItem(STORAGE_KEY_MUSIC_SEEDED, 'true');
+          localStorage.setItem(STORAGE_KEY_DEMO_CLEANED, 'true');
         } catch {
           // ignore
         }
-        if (!albSnap.empty) {
-          seededDefaultMusicRef.current = true;
-          return;
-        }
-        seededDefaultMusicRef.current = true;
-        const batch = writeBatch(db);
-        for (const alb of INITIAL_ALBUMS) {
-          batch.set(doc(db, 'albums', alb.id), {
-            id: alb.id,
-            title: clampStr(alb.title, 160),
-            artist: clampStr(alb.artist, 120),
-            description: clampStr(alb.description, 2000),
-            coverUrl: clampStr(alb.coverUrl, 2000),
-            genre: clampStr(alb.genre, 80),
-            releaseYear: clampStr(alb.releaseYear, 20),
-            songsCount: alb.songsCount || 1,
-            totalDuration: alb.totalDuration || 182,
-            authorUid: firebaseUser.uid,
-            isOfficial: true,
-            visibility: 'public',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-        await batch.commit();
-
-        const songBatch = writeBatch(db);
-        for (const s of INITIAL_SONGS) {
-          songBatch.set(doc(db, 'songs', s.id), {
-            id: s.id,
-            title: clampStr(s.title, 160),
-            artist: clampStr(s.artist, 120),
-            albumId: s.albumId,
-            albumTitle: clampStr(s.albumTitle || '', 160),
-            coverUrl: clampStr(s.coverUrl, 2000),
-            audioUrl: clampStr(s.audioUrl, 2000),
-            duration: s.duration || 182,
-            durationFormatted: clampStr(s.durationFormatted || '3:02', 20),
-            authorUid: firebaseUser.uid,
-            visibility: 'public',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-        await songBatch.commit();
       } catch (err) {
-        console.warn('No se pudo inicializar catálogo musical por defecto:', err);
+        console.warn('No se pudieron limpiar registros demo previos:', err);
       }
     };
 
-    seedMusicIfNeeded();
-  }, [isAdmin, firebaseUser, albumsLoadedFromDb, songsLoadedFromDb]);
+    cleanupLegacyDemoDocs();
+  }, [isAdmin, firebaseUser, albumsLoadedFromDb, songsLoadedFromDb, rawAlbums, rawSongs, rawSongLikes, chatMessages]);
 
   // ==========================================
   // 5. MERGE INTERACTION COLLECTIONS INTO ITEMS & SONGS
@@ -1338,6 +1322,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...rawItemLikes.map(like => doc(db, 'itemLikes', like.id)),
         ...rawItemComments.map(c => doc(db, 'itemComments', c.id)),
         ...rawCommentLikes.map(cl => doc(db, 'commentLikes', cl.id)),
+        ...rawAlbums.map(alb => doc(db, 'albums', alb.id)),
+        ...rawSongs.map(s => doc(db, 'songs', s.id)),
+        ...rawSongLikes.map(sl => doc(db, 'songLikes', sl.id)),
+        ...chatMessages.map(m => doc(db, 'chatMessages', m.id)),
       ];
       await commitBatchedDeletes(refsToDelete);
       if ((currentUser.bookmarks || []).length > 0 && firebaseUser.emailVerified) {
@@ -1349,7 +1337,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSelectedItemId(null);
       setEditingItem(null);
       setLinkEditingItem(null);
-      showToast('Todos los contenidos han sido eliminados permanentemente de Firebase.');
+      setActiveAlbumId(null);
+      showToast('Toda la plataforma ha sido vaciada permanentemente en Firebase.');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, 'items');
     }
@@ -1905,11 +1894,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     try {
-      try {
-        localStorage.setItem(STORAGE_KEY_MUSIC_SEEDED, 'true');
-      } catch {
-        // ignore
-      }
       const albumSongs = rawSongs.filter(song => song.albumId === id);
       const songIds = new Set(albumSongs.map(s => s.id));
       const refsToDelete = [
@@ -2037,11 +2021,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const target = songs.find(s => s.id === id);
     try {
-      try {
-        localStorage.setItem(STORAGE_KEY_MUSIC_SEEDED, 'true');
-      } catch {
-        // ignore
-      }
       const batch = writeBatch(db);
       batch.delete(doc(db, 'songs', id));
       for (const sl of rawSongLikes.filter(l => l.targetId === id)) {

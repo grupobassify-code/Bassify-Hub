@@ -521,11 +521,15 @@ export const MusicSection: React.FC = () => {
             {filteredAlbums.length === 0 ? (
               <div className="text-center py-16 px-4 bg-[#091326] rounded-3xl border border-[#16274a]">
                 <Disc className="w-14 h-14 text-slate-600 mx-auto mb-3" />
-                <h3 className="text-base font-bold text-white">No se encontraron álbumes</h3>
+                <h3 className="text-base font-bold text-white">
+                  {albums.length === 0 ? 'Aún no hay álbumes creados' : 'No se encontraron álbumes'}
+                </h3>
                 <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-                  {isAdmin
-                    ? 'Comienza creando tu primer álbum musical con portada 512x512 y cargando canciones MP3.'
-                    : 'Aún no hay álbumes cargados en esta sección.'}
+                  {albums.length === 0
+                    ? isAdmin
+                      ? 'La sección de música está en blanco. Crea tu primer álbum con portada 512x512 y carga canciones MP3.'
+                      : 'Aún no hay álbumes publicados en esta sección.'
+                    : 'No hay álbumes que coincidan con tu búsqueda.'}
                 </p>
                 {isAdmin && (
                   <button
@@ -618,7 +622,9 @@ export const MusicSection: React.FC = () => {
             <div className="bg-[#091428] rounded-2xl border border-[#16274a] p-3 sm:p-4 divide-y divide-[#132242]">
               {filteredSongs.length === 0 ? (
                 <div className="text-center py-12 text-xs text-slate-400">
-                  No se encontraron canciones coincidentes.
+                  {songs.length === 0
+                    ? 'Aún no hay canciones publicadas.'
+                    : 'No se encontraron canciones coincidentes.'}
                 </div>
               ) : (
                 filteredSongs.map((song, index) => {

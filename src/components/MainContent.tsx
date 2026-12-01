@@ -196,14 +196,14 @@ export const MainContent: React.FC = () => {
               </div>
               <h3 className="text-base font-bold text-white">
                 {items.length === 0
-                  ? 'Catálogo Limpio y Listo para Tus Contenidos'
+                  ? 'Aún no hay contenidos publicados'
                   : 'No hay publicaciones en esta sección'}
               </h3>
               <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto leading-relaxed">
                 {items.length === 0
                   ? isAdmin
-                    ? 'Se han eliminado los contenidos previos. Como administrador oficial (grupobassify@gmail.com), ya puedes comenzar a subir tus propios juegos, aplicaciones, noticias y eventos.'
-                    : 'Aún no hay publicaciones oficiales. El administrador subirá nuevos juegos y aplicaciones pronto.'
+                    ? 'La aplicación está en blanco y lista para que subas tus propios juegos, aplicaciones, noticias y eventos.'
+                    : 'Aún no hay publicaciones oficiales disponibles. Vuelve pronto para ver nuevos lanzamientos.'
                   : `No se encontraron contenidos activos para los filtros actuales en ${currentMeta.title}.`}
               </p>
 
