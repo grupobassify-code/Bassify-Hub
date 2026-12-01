@@ -85,14 +85,14 @@ export const UploadModal: React.FC = () => {
       setGenre(editingItem.genre);
       setShortDescription(editingItem.shortDescription);
       setDescription(editingItem.description);
-      setLogoUrl(getSafeImageUrl(editingItem.logoUrl, editingItem.type, editingItem.title));
-      setBannerUrl(getSafeImageUrl(editingItem.bannerUrl, editingItem.type, editingItem.title));
+      setLogoUrl(editingItem.logoUrl || '');
+      setBannerUrl(editingItem.bannerUrl || '');
       setDownloadUrl(editingItem.downloadUrl);
       setFileSize(editingItem.fileSize);
       setVersion(editingItem.version);
       setEventDate(editingItem.eventDate || '');
       setEventLocation(editingItem.eventLocation || '');
-      setScreenshots((editingItem.screenshots || []).map(s => getSafeImageUrl(s, editingItem.type, editingItem.title)));
+      setScreenshots(Array.isArray(editingItem.screenshots) ? editingItem.screenshots : []);
     } else {
       const defaultType: ItemType =
         activeSection === 'apps'

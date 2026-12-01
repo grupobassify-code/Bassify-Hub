@@ -375,6 +375,30 @@ async function startServer() {
     });
   });
 
+  const detectImageMimeFromBytes = (buf: Buffer): string | null => {
+    if (buf.length < 4) return null;
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return 'image/gif';
+    if (buf[0] === 0x42 && buf[1] === 0x4d) return 'image/bmp';
+    if (buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00) return 'image/x-icon';
+    if (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      return 'image/webp';
+    }
+    if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+      return 'image/avif';
+    }
+    const head = buf.subarray(0, Math.min(buf.length, 256)).toString('utf8').trimStart();
+    if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) {
+      return 'image/svg+xml';
+    }
+    return null;
+  };
+
   // Safe image proxy fallback for external images blocked by hotlink/referrer headers
   app.get('/api/image-proxy', async (req: Request, res: Response) => {
     const rawUrl = String(req.query.url || '').trim();
@@ -407,37 +431,58 @@ async function startServer() {
       return res.status(403).end();
     }
 
+    const baseHeaders: Record<string, string> = {
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+      'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
+    };
+
     try {
-      const upstream = await fetch(parsed.toString(), {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; BassifyHubImageLoader/1.0)',
-          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-        },
-        signal: AbortSignal.timeout(6000),
+      let upstream = await fetch(parsed.toString(), {
+        headers: baseHeaders,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(10000),
       });
+
+      // Retry with same-origin Referer if strict hotlink protection returned 401/403
+      if (upstream.status === 401 || upstream.status === 403) {
+        upstream = await fetch(parsed.toString(), {
+          headers: { ...baseHeaders, Referer: `${parsed.origin}/` },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(10000),
+        });
+      }
 
       if (!upstream.ok) {
         return res.status(404).end();
       }
 
-      const contentType = upstream.headers.get('content-type') || '';
-      if (!contentType.toLowerCase().startsWith('image/')) {
-        return res.status(415).end();
-      }
-
       const contentLength = Number(upstream.headers.get('content-length') || '0');
-      if (contentLength > 10 * 1024 * 1024) {
+      if (contentLength > 15 * 1024 * 1024) {
         return res.status(413).end();
       }
 
       const arrayBuf = await upstream.arrayBuffer();
-      if (arrayBuf.byteLength > 10 * 1024 * 1024) {
+      if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > 15 * 1024 * 1024) {
         return res.status(413).end();
       }
 
-      res.setHeader('Content-Type', contentType);
+      const buf = Buffer.from(arrayBuf);
+      const rawContentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      let resolvedContentType = rawContentType.startsWith('image/') ? rawContentType : '';
+
+      if (!resolvedContentType) {
+        resolvedContentType = detectImageMimeFromBytes(buf) || '';
+      }
+
+      if (!resolvedContentType) {
+        return res.status(415).end();
+      }
+
+      res.setHeader('Content-Type', resolvedContentType);
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      return res.send(Buffer.from(arrayBuf));
+      return res.send(buf);
     } catch {
       return res.status(502).end();
     }

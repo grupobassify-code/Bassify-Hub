@@ -142,10 +142,42 @@ export const getFallbackImage = (title: string = 'Bassify Hub', type: string = '
   return createSvgPlaceholder(title, type);
 };
 
+const normalizeExternalImageUrl = (rawUrl: string): string => {
+  // Google Drive share links -> direct high-res image endpoint
+  const driveFileMatch = rawUrl.match(/^https?:\/\/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
+  if (driveFileMatch?.[1]) {
+    return `https://drive.google.com/thumbnail?id=${driveFileMatch[1]}&sz=w1600`;
+  }
+  const driveIdMatch = rawUrl.match(/^https?:\/\/drive\.google\.com\/(?:open|uc)\?[^#]*\bid=([a-zA-Z0-9_-]+)/i);
+  if (driveIdMatch?.[1]) {
+    return `https://drive.google.com/thumbnail?id=${driveIdMatch[1]}&sz=w1600`;
+  }
+
+  // Dropbox share links -> direct raw file
+  if (/^https?:\/\/(?:www\.)?dropbox\.com\//i.test(rawUrl)) {
+    if (/[?&]dl=0/i.test(rawUrl)) {
+      return rawUrl.replace(/([?&])dl=0/i, '$1raw=1');
+    }
+    if (!/[?&]raw=1/i.test(rawUrl)) {
+      return rawUrl + (rawUrl.includes('?') ? '&raw=1' : '?raw=1');
+    }
+  }
+
+  // GitHub blob URL -> raw.githubusercontent.com
+  const githubBlobMatch = rawUrl.match(
+    /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/i
+  );
+  if (githubBlobMatch) {
+    return `https://raw.githubusercontent.com/${githubBlobMatch[1]}/${githubBlobMatch[2]}/${githubBlobMatch[3]}/${githubBlobMatch[4]}`;
+  }
+
+  return rawUrl;
+};
+
 /**
  * Resolves any image URL safely:
  * - Maps legacy /src/assets or /public/images paths to Vite-bundled assets
- * - Normalizes missing protocols or leading /public prefixes
+ * - Normalizes Drive/Dropbox/GitHub share links, missing protocols, or leading /public prefixes
  * - Falls back cleanly to a guaranteed inline SVG placeholder when empty
  */
 export const getSafeImageUrl = (url?: string, type: string = 'game', title: string = 'Bassify'): string => {
@@ -161,25 +193,26 @@ export const getSafeImageUrl = (url?: string, type: string = 'game', title: stri
     trimmed = '/' + trimmed.slice('public/'.length);
   }
 
-  // Always resolve known local/bundled assets directly via Vite bundle imports
-  if (trimmed.includes('ps_app_soundwave_studio')) {
-    return soundwaveImg;
-  }
-  if (trimmed.includes('ps_game_scifi_odyssey')) {
-    return odysseyImg;
-  }
-  if (trimmed.includes('ps_game_cyber_kart')) {
-    return cyberKartImg;
-  }
-  if (trimmed.includes('ps_news_playstation_event')) {
-    return psEventImg;
+  // Resolve known local/bundled assets directly via Vite bundle imports (never override user /uploads/)
+  if (!trimmed.startsWith('/uploads/') && !trimmed.startsWith('data:') && !trimmed.startsWith('blob:')) {
+    if (trimmed.includes('ps_app_soundwave_studio')) {
+      return soundwaveImg;
+    }
+    if (trimmed.includes('ps_game_scifi_odyssey')) {
+      return odysseyImg;
+    }
+    if (trimmed.includes('ps_game_cyber_kart')) {
+      return cyberKartImg;
+    }
+    if (trimmed.includes('ps_news_playstation_event')) {
+      return psEventImg;
+    }
   }
 
   // Handle protocol-relative or missing-protocol web URLs cleanly
   if (trimmed.startsWith('//')) {
-    return `https:${trimmed}`;
-  }
-  if (
+    trimmed = `https:${trimmed}`;
+  } else if (
     !trimmed.startsWith('/') &&
     !trimmed.startsWith('http://') &&
     !trimmed.startsWith('https://') &&
@@ -187,9 +220,14 @@ export const getSafeImageUrl = (url?: string, type: string = 'game', title: stri
     !trimmed.startsWith('blob:')
   ) {
     if (trimmed.includes('.') && !trimmed.includes(' ')) {
-      return `https://${trimmed}`;
+      trimmed = `https://${trimmed}`;
+    } else {
+      trimmed = `/${trimmed}`;
     }
-    return `/${trimmed}`;
+  }
+
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    trimmed = normalizeExternalImageUrl(trimmed).replace(/ /g, '%20');
   }
 
   return trimmed;

@@ -304,15 +304,19 @@ const mapAuthErrorToSpanish = (err: any): string => {
 const ensureServerMediaUrl = async (url: string | undefined, fileHint: string): Promise<string> => {
   if (!url || typeof url !== 'string') return '';
   const trimmed = url.trim();
-  if (!trimmed.startsWith('data:') || trimmed.length <= 45000) {
+  if (!trimmed.startsWith('data:') || trimmed.length <= 1900) {
     return trimmed;
   }
   try {
-    const mimeMatch = trimmed.match(/^data:([^;]+);/);
+    const mimeMatch = trimmed.match(/^data:([^;,]+)[;,]/);
     const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
     const resp = await fetch(trimmed);
     const blob = await resp.blob();
-    const ext = mimeType.includes('png')
+    const ext = mimeType.includes('svg')
+      ? 'svg'
+      : mimeType.includes('gif')
+      ? 'gif'
+      : mimeType.includes('png')
       ? 'png'
       : mimeType.includes('webp')
       ? 'webp'
@@ -326,6 +330,11 @@ const ensureServerMediaUrl = async (url: string | undefined, fileHint: string): 
   } catch {
     return '';
   }
+};
+
+const safeMediaField = (resolved: string, raw: string | undefined, fallback = ''): string => {
+  const candidate = resolved || (raw && !raw.trim().startsWith('data:') ? raw.trim() : raw && raw.trim().length <= 1900 ? raw.trim() : '');
+  return clampStr(candidate, 2000, fallback);
 };
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -1118,7 +1127,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
       const cleanName = clampStr(name, 80, cleanEmail.split('@')[0] || 'Usuario');
-      const cleanAvatar = clampStr(avatar || DEFAULT_GUEST_AVATAR, 2000, DEFAULT_GUEST_AVATAR);
+      const safeAvatar = await ensureServerMediaUrl(avatar || DEFAULT_GUEST_AVATAR, 'avatar');
+      const cleanAvatar = safeMediaField(safeAvatar, avatar, DEFAULT_GUEST_AVATAR);
 
       try {
         localStorage.setItem(
@@ -1247,7 +1257,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateUserProfile = async (settings: { name?: string; avatar?: string; bio?: string }) => {
     const newName = clampStr(settings.name || currentUser.name, 80, currentUser.name);
-    const newAvatar = clampStr(settings.avatar || currentUser.avatar, 2000, currentUser.avatar);
+    const resolvedAvatar =
+      settings.avatar !== undefined
+        ? await ensureServerMediaUrl(settings.avatar, 'avatar')
+        : currentUser.avatar;
+    const newAvatar = safeMediaField(resolvedAvatar, settings.avatar, currentUser.avatar);
     const newBio = clampStr(
       settings.bio !== undefined ? settings.bio : currentUser.bio || '',
       500,
@@ -1404,8 +1418,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       genre: clampStr(itemData.genre, 80, 'General'),
       shortDescription: clampStr(itemData.shortDescription, 300, ''),
       description: clampStr(itemData.description, 8000, 'Descripción'),
-      logoUrl: clampStr(safeLogo || itemData.logoUrl, 2000, ''),
-      bannerUrl: clampStr(safeBanner || itemData.bannerUrl, 2000, ''),
+      logoUrl: safeMediaField(safeLogo, itemData.logoUrl, ''),
+      bannerUrl: safeMediaField(safeBanner, itemData.bannerUrl, ''),
       screenshots: safeScreenshots.filter(Boolean).slice(0, 15).map(s => clampStr(s, 2000)),
       downloadUrl: clampStr(itemData.downloadUrl, 2000, '#'),
       fileSize: clampStr(itemData.fileSize, 60, '100 MB'),
@@ -1499,11 +1513,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (updated.description !== undefined) updatePayload.description = clampStr(updated.description, 8000, '');
     if (updated.logoUrl !== undefined) {
       const safeLogo = await ensureServerMediaUrl(updated.logoUrl, 'logo');
-      updatePayload.logoUrl = clampStr(safeLogo || updated.logoUrl, 2000, '');
+      updatePayload.logoUrl = safeMediaField(safeLogo, updated.logoUrl, '');
     }
     if (updated.bannerUrl !== undefined) {
       const safeBanner = await ensureServerMediaUrl(updated.bannerUrl, 'banner');
-      updatePayload.bannerUrl = clampStr(safeBanner || updated.bannerUrl, 2000, '');
+      updatePayload.bannerUrl = safeMediaField(safeBanner, updated.bannerUrl, '');
     }
     if (Array.isArray(updated.screenshots)) {
       const safeShots = await Promise.all(
@@ -1832,7 +1846,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       title: clampStr(albumData.title, 160, 'Nuevo Álbum'),
       artist: clampStr(albumData.artist, 120, 'Bassify Sound Studio'),
       description: clampStr(albumData.description, 2000, ''),
-      coverUrl: clampStr(safeCoverUrl || albumData.coverUrl, 2000, '/assets/images/ps_app_soundwave_studio_1792032421478.jpg'),
+      coverUrl: safeMediaField(safeCoverUrl, albumData.coverUrl, '/assets/images/ps_app_soundwave_studio_1792032421478.jpg'),
       genre: clampStr(albumData.genre, 80, 'Varios'),
       releaseYear: clampStr(albumData.releaseYear, 20, '2026'),
       songsCount: 0,
@@ -1872,7 +1886,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (updated.description !== undefined) payload.description = clampStr(updated.description, 2000);
     if (updated.coverUrl !== undefined) {
       const safeCover = await ensureServerMediaUrl(updated.coverUrl, 'album_cover');
-      payload.coverUrl = clampStr(safeCover || updated.coverUrl, 2000);
+      payload.coverUrl = safeMediaField(safeCover, updated.coverUrl, '/assets/images/ps_app_soundwave_studio_1792032421478.jpg');
     }
     if (updated.genre !== undefined) payload.genre = clampStr(updated.genre, 80);
     if (updated.releaseYear !== undefined) payload.releaseYear = clampStr(updated.releaseYear, 20);
@@ -1965,8 +1979,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         artist: clampStr(songData.artist, 120, 'Bassify Sound Studio'),
         albumId: safeId(songData.albumId),
         albumTitle: clampStr(targetAlbum ? targetAlbum.title : 'Colección', 160),
-        coverUrl: clampStr(safeCover || songData.coverUrl, 2000),
-        audioUrl: clampStr(safeAudio || songData.audioUrl, 2000),
+        coverUrl: safeMediaField(safeCover, songData.coverUrl, '/assets/images/ps_game_scifi_odyssey_1792032420390.jpg'),
+        audioUrl: safeMediaField(safeAudio, songData.audioUrl, '/assets/aistudio/The_Calculated_Fall_2c310fa9.mp3'),
         duration,
         durationFormatted,
         authorUid: firebaseUser.uid,
@@ -2001,8 +2015,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (updated.artist !== undefined) payload.artist = clampStr(updated.artist, 120);
     if (updated.albumId !== undefined) payload.albumId = safeId(updated.albumId);
     if (updated.albumTitle !== undefined) payload.albumTitle = clampStr(updated.albumTitle, 160);
-    if (updated.coverUrl !== undefined) payload.coverUrl = clampStr(updated.coverUrl, 2000);
-    if (updated.audioUrl !== undefined) payload.audioUrl = clampStr(updated.audioUrl, 2000);
+    if (updated.coverUrl !== undefined) {
+      const safeCover = await ensureServerMediaUrl(updated.coverUrl, 'song_cover');
+      payload.coverUrl = safeMediaField(safeCover, updated.coverUrl, '/assets/images/ps_game_scifi_odyssey_1792032420390.jpg');
+    }
+    if (updated.audioUrl !== undefined) {
+      const safeAudio = await ensureServerMediaUrl(updated.audioUrl, 'song_audio');
+      payload.audioUrl = safeMediaField(safeAudio, updated.audioUrl, '/assets/aistudio/The_Calculated_Fall_2c310fa9.mp3');
+    }
     if (updated.duration !== undefined) payload.duration = updated.duration;
     if (updated.durationFormatted !== undefined) payload.durationFormatted = clampStr(updated.durationFormatted, 20);
 

@@ -254,6 +254,22 @@ export const processAndUploadImage = async (
 ): Promise<UploadResult> => {
   const { maxDimension = 1280, squareCrop = false } = options;
 
+  // Preserve animated GIFs and vector SVGs directly without flattening on canvas
+  const isPreservedFormat =
+    (file.type === 'image/gif' || file.type === 'image/svg+xml') && file.size <= 5 * 1024 * 1024;
+  if (isPreservedFormat) {
+    const cleanFileName = (file.name || 'image').replace(/[^a-zA-Z0-9._-]/g, '_');
+    try {
+      const url = await uploadBlobResilient(file, cleanFileName, file.type);
+      return { url, uploadedToServer: true };
+    } catch {
+      if (file.size <= 1.5 * 1024 * 1024) {
+        const dataUrl = await blobToDataUrl(file);
+        return { url: dataUrl, uploadedToServer: false };
+      }
+    }
+  }
+
   try {
     const { blob, mimeType, dataUrl } = await compressImageToBlob(
       file,
