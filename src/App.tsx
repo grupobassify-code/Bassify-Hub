@@ -24,6 +24,7 @@ import { ReportModal } from './components/ReportModal';
 import { LinkEditModal } from './components/LinkEditModal';
 import { CreateAlbumModal } from './components/CreateAlbumModal';
 import { CreateSongModal } from './components/CreateSongModal';
+import { ConfirmModal } from './components/ConfirmModal';
 import { Toast } from './components/Toast';
 import { SectionType } from './types';
 import { audio } from './utils/audioSystem';
@@ -153,6 +154,9 @@ const AppLayout: React.FC = () => {
 
       {/* Admin MP3 Track Creator Modal (Independent 512x512 cover + Album Selector) */}
       <CreateSongModal />
+
+      {/* In-app Confirmation Modal (replaces native confirm blocked in iframes) */}
+      <ConfirmModal />
 
       {/* Action Notifications */}
       <Toast />

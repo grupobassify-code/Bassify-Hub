@@ -48,6 +48,7 @@ export const AdminTableModal: React.FC = () => {
     importDatabase,
     isAdmin,
     showToast,
+    requestConfirm,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'catalog' | 'reports' | 'moderation_db'>('catalog');
@@ -83,9 +84,12 @@ export const AdminTableModal: React.FC = () => {
   };
 
   const handleDelete = (item: ContentItem) => {
-    if (confirm(`¿Estás seguro de eliminar el registro "${item.title}" de la base de datos?`)) {
-      deleteItem(item.id);
-    }
+    requestConfirm({
+      title: `Eliminar "${item.title}"`,
+      message: '¿Estás seguro de eliminar este registro permanentemente de Firebase?',
+      confirmLabel: 'Eliminar',
+      onConfirm: () => deleteItem(item.id),
+    });
   };
 
   const handleView = (item: ContentItem) => {
@@ -134,10 +138,15 @@ export const AdminTableModal: React.FC = () => {
   // Action on reported content
   const handleTakeActionOnReport = (report: ReportItem) => {
     if (report.targetType === 'content') {
-      if (confirm(`¿Deseas eliminar la publicación reportada "${report.targetTitle || report.targetId}"?`)) {
-        deleteItem(report.targetId);
-        resolveReport(report.id, 'action_taken', 'Publicación eliminada por el administrador.');
-      }
+      requestConfirm({
+        title: `Eliminar publicación reportada`,
+        message: `¿Deseas eliminar "${report.targetTitle || report.targetId}" permanentemente de Firebase?`,
+        confirmLabel: 'Eliminar publicación',
+        onConfirm: async () => {
+          await deleteItem(report.targetId);
+          await resolveReport(report.id, 'action_taken', 'Publicación eliminada por el administrador.');
+        },
+      });
     } else if (report.targetType === 'comment') {
       // Find which item has this comment
       let foundItemId: string | null = null;

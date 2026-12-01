@@ -37,6 +37,7 @@ export const MusicSection: React.FC = () => {
     toggleLikeSong,
     setSongAsBackground,
     isAdmin,
+    requestConfirm,
   } = useApp();
 
   const [musicTab, setMusicTab] = useState<'albums' | 'all_songs'>('albums');
@@ -137,10 +138,15 @@ export const MusicSection: React.FC = () => {
           {isAdmin && (
             <button
               onClick={() => {
-                if (window.confirm(`¿Estás seguro de eliminar el álbum "${currentAlbum.title}" y sus canciones?`)) {
-                  deleteAlbum(currentAlbum.id);
-                  setActiveAlbumDetail(null);
-                }
+                requestConfirm({
+                  title: `Eliminar álbum "${currentAlbum.title}"`,
+                  message: 'Se eliminará permanentemente este álbum junto con todas sus canciones en Firebase.',
+                  confirmLabel: 'Eliminar álbum',
+                  onConfirm: async () => {
+                    await deleteAlbum(currentAlbum.id);
+                    setActiveAlbumDetail(null);
+                  },
+                });
               }}
               className="flex items-center gap-1.5 text-xs text-rose-300 hover:text-white bg-rose-950/60 hover:bg-rose-900 border border-rose-800/60 px-3 py-1.5 rounded-xl transition-colors cursor-pointer"
             >
@@ -364,9 +370,12 @@ export const MusicSection: React.FC = () => {
                       {isAdmin && (
                         <button
                           onClick={() => {
-                            if (window.confirm(`¿Eliminar la canción "${song.title}"?`)) {
-                              deleteSong(song.id);
-                            }
+                            requestConfirm({
+                              title: `Eliminar canción "${song.title}"`,
+                              message: 'Esta canción se eliminará permanentemente del álbum y de Firebase.',
+                              confirmLabel: 'Eliminar canción',
+                              onConfirm: () => deleteSong(song.id),
+                            });
                           }}
                           className="p-1.5 text-slate-500 hover:text-rose-400 rounded-lg hover:bg-rose-950/40 transition-colors cursor-pointer"
                           title="Eliminar canción (Admin)"
@@ -702,9 +711,12 @@ export const MusicSection: React.FC = () => {
                         {isAdmin && (
                           <button
                             onClick={() => {
-                              if (window.confirm(`¿Eliminar la canción "${song.title}"?`)) {
-                                deleteSong(song.id);
-                              }
+                              requestConfirm({
+                                title: `Eliminar canción "${song.title}"`,
+                                message: 'Esta canción se eliminará permanentemente de Firebase.',
+                                confirmLabel: 'Eliminar canción',
+                                onConfirm: () => deleteSong(song.id),
+                              });
                             }}
                             className="p-1.5 text-slate-500 hover:text-rose-400 rounded-lg hover:bg-rose-950/40 transition-colors cursor-pointer"
                             title="Eliminar canción (Admin)"

@@ -20,6 +20,7 @@ export const ContentCard: React.FC<ContentCardProps> = ({ item }) => {
     toggleLikeItem,
     toggleFeatured,
     currentUser,
+    requestConfirm,
   } = useApp();
 
   const isLiked = (item.likedBy || []).includes(currentUser.email);
@@ -34,9 +35,12 @@ export const ContentCard: React.FC<ContentCardProps> = ({ item }) => {
   const handleDelete = (e: React.MouseEvent) => {
     e.stopPropagation();
     audio.playButtonClick();
-    if (confirm(`¿Estás seguro de eliminar "${item.title}"?`)) {
-      deleteItem(item.id);
-    }
+    requestConfirm({
+      title: `Eliminar "${item.title}"`,
+      message: 'Esta publicación, sus reseñas y sus me gusta se eliminarán permanentemente de Firebase.',
+      confirmLabel: 'Eliminar definitivamente',
+      onConfirm: () => deleteItem(item.id),
+    });
   };
 
   const handleLike = (e: React.MouseEvent) => {

@@ -92,6 +92,15 @@ interface RawCommentDoc {
   createdAt: string;
 }
 
+export interface ConfirmDialogState {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+  onConfirm: () => void | Promise<void>;
+}
+
 interface AppContextType {
   currentUser: UserProfile;
   firebaseUser: User | null;
@@ -220,15 +229,19 @@ interface AppContextType {
   toggleLikeSong: (id: string) => Promise<void>;
   setSongAsBackground: (song: MusicSong) => void;
 
-  // Toast notifications
+  // Toast & In-App Confirmation Modal
   toastMessage: string | null;
   showToast: (msg: string) => void;
+  confirmDialog: ConfirmDialogState | null;
+  requestConfirm: (options: ConfirmDialogState) => void;
+  closeConfirm: () => void;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 const STORAGE_KEY_PENDING_REG = 'bassify_pending_reg_v1_';
 const STORAGE_KEY_ADMIN_VERIFIED = 'bassify_admin_verified_v6';
+const STORAGE_KEY_MUSIC_SEEDED = 'bassify_music_seeded_v2';
 
 // Sanitize & clamp string helpers aligned strictly with firebase-blueprint.json & firestore.rules
 const clampStr = (val: unknown, maxLen: number, fallback = ''): string => {
@@ -330,9 +343,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [rawItemComments, setRawItemComments] = useState<RawCommentDoc[]>([]);
   const [rawCommentLikes, setRawCommentLikes] = useState<RawLikeDoc[]>([]);
 
-  const [rawAlbums, setRawAlbums] = useState<MusicAlbum[]>(INITIAL_ALBUMS);
+  const [rawAlbums, setRawAlbums] = useState<MusicAlbum[]>([]);
   const [albumsLoadedFromDb, setAlbumsLoadedFromDb] = useState<boolean>(false);
-  const [rawSongs, setRawSongs] = useState<MusicSong[]>(INITIAL_SONGS);
+  const [rawSongs, setRawSongs] = useState<MusicSong[]>([]);
   const [songsLoadedFromDb, setSongsLoadedFromDb] = useState<boolean>(false);
   const [rawSongLikes, setRawSongLikes] = useState<RawLikeDoc[]>([]);
 
@@ -355,6 +368,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
   const [reportingTarget, setReportingTarget] = useState<ReportingTarget | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
 
   const [activeAlbumId, setActiveAlbumId] = useState<string | null>(null);
   const [isCreateAlbumModalOpen, setIsCreateAlbumModalOpen] = useState<boolean>(false);
@@ -370,6 +384,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage(prev => (prev === msg ? null : prev));
     }, 3800);
+  };
+
+  const requestConfirm = (options: ConfirmDialogState) => {
+    setConfirmDialog(options);
+  };
+
+  const closeConfirm = () => {
+    setConfirmDialog(null);
+  };
+
+  const commitBatchedDeletes = async (refs: ReturnType<typeof doc>[]) => {
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < refs.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      for (const ref of refs.slice(i, i + CHUNK_SIZE)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
   };
 
   // ==========================================
@@ -628,7 +661,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       snapshot => {
         setAlbumsLoadedFromDb(true);
         if (snapshot.empty) {
-          setRawAlbums(INITIAL_ALBUMS);
+          setRawAlbums([]);
           return;
         }
         const loaded: MusicAlbum[] = snapshot.docs.map(d => {
@@ -663,7 +696,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       snapshot => {
         setSongsLoadedFromDb(true);
         if (snapshot.empty) {
-          setRawSongs(INITIAL_SONGS);
+          setRawSongs([]);
           return;
         }
         const loaded: MusicSong[] = snapshot.docs.map(d => {
@@ -825,9 +858,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!isAdmin || !firebaseUser?.emailVerified || !albumsLoadedFromDb || !songsLoadedFromDb) return;
     if (seededDefaultMusicRef.current) return;
 
+    try {
+      if (localStorage.getItem(STORAGE_KEY_MUSIC_SEEDED) === 'true') {
+        seededDefaultMusicRef.current = true;
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+
     const seedMusicIfNeeded = async () => {
       try {
         const albSnap = await getDocs(query(collection(db, 'albums'), where('visibility', '==', 'public')));
+        try {
+          localStorage.setItem(STORAGE_KEY_MUSIC_SEEDED, 'true');
+        } catch {
+          // ignore
+        }
         if (!albSnap.empty) {
           seededDefaultMusicRef.current = true;
           return;
@@ -1286,13 +1333,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     try {
-      const batch = writeBatch(db);
-      for (const item of rawItems) {
-        batch.delete(doc(db, 'items', item.id));
+      const refsToDelete = [
+        ...rawItems.map(item => doc(db, 'items', item.id)),
+        ...rawItemLikes.map(like => doc(db, 'itemLikes', like.id)),
+        ...rawItemComments.map(c => doc(db, 'itemComments', c.id)),
+        ...rawCommentLikes.map(cl => doc(db, 'commentLikes', cl.id)),
+      ];
+      await commitBatchedDeletes(refsToDelete);
+      if ((currentUser.bookmarks || []).length > 0 && firebaseUser.emailVerified) {
+        await updateDoc(doc(db, 'users', firebaseUser.uid), {
+          bookmarks: [],
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
       }
-      await batch.commit();
       setSelectedItemId(null);
-      showToast('Todos los contenidos han sido eliminados de Firebase.');
+      setEditingItem(null);
+      setLinkEditingItem(null);
+      showToast('Todos los contenidos han sido eliminados permanentemente de Firebase.');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, 'items');
     }
@@ -1519,14 +1576,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteItem = async (id: string) => {
-    if (!isAdmin) {
+    if (!isAdmin || !firebaseUser) {
       showToast('Acceso denegado: Solo el administrador puede eliminar contenido.');
       return;
     }
     try {
-      await deleteDoc(doc(db, 'items', id));
+      const commentIds = new Set(
+        rawItemComments.filter(c => c.itemId === id).map(c => c.id)
+      );
+      const refsToDelete = [
+        doc(db, 'items', id),
+        ...rawItemLikes.filter(l => l.targetId === id).map(l => doc(db, 'itemLikes', l.id)),
+        ...Array.from(commentIds).map(cid => doc(db, 'itemComments', cid)),
+        ...rawCommentLikes
+          .filter(cl => commentIds.has(cl.targetId))
+          .map(cl => doc(db, 'commentLikes', cl.id)),
+      ];
+      await commitBatchedDeletes(refsToDelete);
+
+      if ((currentUser.bookmarks || []).includes(id) && firebaseUser.emailVerified) {
+        const nextBookmarks = (currentUser.bookmarks || []).filter(b => b !== id);
+        await updateDoc(doc(db, 'users', firebaseUser.uid), {
+          bookmarks: nextBookmarks,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
       if (selectedItemId === id) setSelectedItemId(null);
-      showToast('Contenido eliminado de Firebase.');
+      if (editingItem?.id === id) setEditingItem(null);
+      if (linkEditingItem?.id === id) setLinkEditingItem(null);
+      showToast('Contenido eliminado permanentemente de Firebase.');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `items/${id}`);
     }
@@ -1598,7 +1677,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteComment = async (itemId: string, commentId: string) => {
     if (!requireVerifiedAuth('eliminar comentarios')) return;
     try {
-      await deleteDoc(doc(db, 'itemComments', commentId));
+      const refsToDelete = [
+        doc(db, 'itemComments', commentId),
+        ...rawCommentLikes
+          .filter(cl => cl.targetId === commentId)
+          .map(cl => doc(db, 'commentLikes', cl.id)),
+      ];
+      await commitBatchedDeletes(refsToDelete);
       showToast(`Comentario eliminado de Firebase (${itemId}).`);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `itemComments/${commentId}`);
@@ -1820,14 +1905,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     try {
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'albums', id));
-      for (const s of rawSongs.filter(song => song.albumId === id)) {
-        batch.delete(doc(db, 'songs', s.id));
+      try {
+        localStorage.setItem(STORAGE_KEY_MUSIC_SEEDED, 'true');
+      } catch {
+        // ignore
       }
-      await batch.commit();
+      const albumSongs = rawSongs.filter(song => song.albumId === id);
+      const songIds = new Set(albumSongs.map(s => s.id));
+      const refsToDelete = [
+        doc(db, 'albums', id),
+        ...albumSongs.map(s => doc(db, 'songs', s.id)),
+        ...rawSongLikes.filter(sl => songIds.has(sl.targetId)).map(sl => doc(db, 'songLikes', sl.id)),
+      ];
+      await commitBatchedDeletes(refsToDelete);
       if (activeAlbumId === id) setActiveAlbumId(null);
-      showToast('Álbum y sus canciones eliminados de Firebase.');
+      showToast('Álbum y sus canciones eliminados permanentemente de Firebase.');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `albums/${id}`);
     }
@@ -1945,8 +2037,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const target = songs.find(s => s.id === id);
     try {
+      try {
+        localStorage.setItem(STORAGE_KEY_MUSIC_SEEDED, 'true');
+      } catch {
+        // ignore
+      }
       const batch = writeBatch(db);
       batch.delete(doc(db, 'songs', id));
+      for (const sl of rawSongLikes.filter(l => l.targetId === id)) {
+        batch.delete(doc(db, 'songLikes', sl.id));
+      }
       if (target?.albumId) {
         const alb = albums.find(a => a.id === target.albumId);
         if (alb) {
@@ -1958,7 +2058,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
       await batch.commit();
-      showToast('Canción eliminada de Firebase.');
+      showToast('Canción eliminada permanentemente de Firebase.');
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `songs/${id}`);
     }
@@ -2179,6 +2279,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSongAsBackground,
         toastMessage,
         showToast,
+        confirmDialog,
+        requestConfirm,
+        closeConfirm,
       }}
     >
       {children}

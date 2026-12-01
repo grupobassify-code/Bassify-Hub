@@ -50,6 +50,7 @@ export const PlayStoreDetailModal: React.FC<PlayStoreDetailModalProps> = ({ item
     likeComment,
     setReportingTarget,
     showToast,
+    requestConfirm,
   } = useApp();
 
   const screenshots = item.screenshots || [];
@@ -106,10 +107,15 @@ export const PlayStoreDetailModal: React.FC<PlayStoreDetailModalProps> = ({ item
 
   const handleDelete = () => {
     audio.playButtonClick();
-    if (confirm(`¿Estás seguro de eliminar "${item.title}"?`)) {
-      deleteItem(item.id);
-      onClose();
-    }
+    requestConfirm({
+      title: `Eliminar "${item.title}"`,
+      message: 'Esta publicación, sus reseñas y sus me gusta se eliminarán permanentemente de Firebase.',
+      confirmLabel: 'Eliminar definitivamente',
+      onConfirm: async () => {
+        await deleteItem(item.id);
+        onClose();
+      },
+    });
   };
 
   return (
@@ -639,9 +645,12 @@ export const PlayStoreDetailModal: React.FC<PlayStoreDetailModalProps> = ({ item
                         {canDelete && (
                           <button
                             onClick={() => {
-                              if (confirm('¿Eliminar este comentario?')) {
-                                deleteComment(item.id, comment.id);
-                              }
+                              requestConfirm({
+                                title: 'Eliminar comentario',
+                                message: '¿Deseas eliminar este comentario permanentemente de Firebase?',
+                                confirmLabel: 'Eliminar',
+                                onConfirm: () => deleteComment(item.id, comment.id),
+                              });
                             }}
                             className="flex items-center gap-1 text-[11px] text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
                             title="Eliminar comentario"

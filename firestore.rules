@@ -345,7 +345,7 @@ service cloud.firestore {
     // ITEMS CATALOG COLLECTION
     // ==========================================
     match /items/{itemId} {
-      allow get: if isValidId(itemId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidId(itemId) && ((resource != null && existing().visibility == 'public') || isAdmin());
       allow list: if existing().visibility == 'public' || isBootstrappedAdmin();
 
       allow create: if isAdmin() &&
@@ -379,7 +379,7 @@ service cloud.firestore {
     // ITEM LIKES COLLECTION
     // ==========================================
     match /itemLikes/{likeId} {
-      allow get: if isValidCompositeId(likeId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidCompositeId(likeId) && ((resource != null && existing().visibility == 'public') || isAdmin());
       allow list: if existing().visibility == 'public' || isBootstrappedAdmin();
 
       allow create: if isVerifiedSignedIn() &&
@@ -402,7 +402,7 @@ service cloud.firestore {
     // ITEM COMMENTS COLLECTION
     // ==========================================
     match /itemComments/{commentId} {
-      allow get: if isValidId(commentId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidId(commentId) && ((resource != null && existing().visibility == 'public') || isAdmin());
       allow list: if existing().visibility == 'public' || isBootstrappedAdmin();
 
       allow create: if isVerifiedSignedIn() &&
@@ -425,7 +425,7 @@ service cloud.firestore {
     // COMMENT LIKES COLLECTION
     // ==========================================
     match /commentLikes/{likeId} {
-      allow get: if isValidCompositeId(likeId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidCompositeId(likeId) && ((resource != null && existing().visibility == 'public') || isAdmin());
       allow list: if existing().visibility == 'public' || isBootstrappedAdmin();
 
       allow create: if isVerifiedSignedIn() &&
@@ -448,7 +448,7 @@ service cloud.firestore {
     // MUSIC ALBUMS & SONGS COLLECTIONS
     // ==========================================
     match /albums/{albumId} {
-      allow get: if isValidId(albumId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidId(albumId) && ((resource != null && existing().visibility == 'public') || isAdmin());
       allow list: if existing().visibility == 'public' || isBootstrappedAdmin();
 
       allow create: if isAdmin() &&
@@ -476,7 +476,7 @@ service cloud.firestore {
     }
 
     match /songs/{songId} {
-      allow get: if isValidId(songId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidId(songId) && ((resource != null && existing().visibility == 'public') || isAdmin());
       allow list: if existing().visibility == 'public' || isBootstrappedAdmin();
 
       allow create: if isAdmin() &&
@@ -508,7 +508,7 @@ service cloud.firestore {
     // SONG LIKES COLLECTION
     // ==========================================
     match /songLikes/{likeId} {
-      allow get: if isValidCompositeId(likeId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidCompositeId(likeId) && ((resource != null && existing().visibility == 'public') || isAdmin());
       allow list: if existing().visibility == 'public' || isBootstrappedAdmin();
 
       allow create: if isVerifiedSignedIn() &&
@@ -531,7 +531,7 @@ service cloud.firestore {
     // COMMUNITY CHAT MESSAGES
     // ==========================================
     match /chatMessages/{messageId} {
-      allow get: if isValidId(messageId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidId(messageId) && ((resource != null && existing().visibility == 'public') || isAdmin());
       allow list: if existing().visibility == 'public' || isBootstrappedAdmin();
 
       allow create: if isVerifiedSignedIn() &&
@@ -555,7 +555,7 @@ service cloud.firestore {
     match /reports/{reportId} {
       allow get: if isVerifiedSignedIn() &&
         isValidId(reportId) &&
-        (existing().reportedByUid == request.auth.uid || isAdmin());
+        ((resource != null && existing().reportedByUid == request.auth.uid) || isAdmin());
 
       allow list: if isVerifiedSignedIn() &&
         (isBootstrappedAdmin() || existing().reportedByUid == request.auth.uid);
@@ -588,7 +588,11 @@ service cloud.firestore {
     // MODERATION SETTINGS
     // ==========================================
     match /settings/{settingId} {
-      allow get: if isValidId(settingId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidId(settingId) && (
+        (resource == null && settingId == 'moderation') ||
+        (resource != null && existing().visibility == 'public') ||
+        isAdmin()
+      );
       allow list: if false;
 
       allow create: if isAdmin() &&

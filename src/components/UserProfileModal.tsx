@@ -53,6 +53,7 @@ export const UserProfileModal: React.FC = () => {
     updateUserProfile,
     clearAllContent,
     showToast,
+    requestConfirm,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'activity' | 'bookmarks' | 'settings' | 'security'>('activity');
@@ -735,9 +736,12 @@ export const UserProfileModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        if (confirm('¿Deseas vaciar todos los contenidos registrados en Bassify Hub?')) {
-                          clearAllContent();
-                        }
+                        requestConfirm({
+                          title: 'Vaciar todo el catálogo',
+                          message: 'Se eliminarán permanentemente todas las publicaciones, reseñas y me gusta en Firebase. Esta acción no se puede deshacer.',
+                          confirmLabel: 'Vaciar todo',
+                          onConfirm: () => clearAllContent(),
+                        });
                       }}
                       className="px-3 py-1.5 bg-red-600/80 hover:bg-red-500 text-white rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1 shrink-0 cursor-pointer"
                     >
